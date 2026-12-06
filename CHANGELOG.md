@@ -148,3 +148,7 @@ All notable changes to this project are documented in this file. One version per
 - The Uniswap v3 cap message counts the positions to check, not every NFT in the history.
 - Uncollected Uniswap v3 amounts show fees only: principal waiting to be collected is already in the quantity.
 - A Morpho market whose reads fail at both blocks is listed as "Read failed", no longer left out of the positions table.
+- The Uniswap v3 cap keeps open positions and those moved in the period first, no longer only the newest NFTs.
+- 2023 fills through the first UniswapX reactor are named UniswapX; the V3 Dutch reactor is listed too.
+- A 1inch fill is called Fusion only when the Fusion settlement shows in the receipt, otherwise "1inch Limit Order".
+- Aave V3 coverage is partial when the reserve list fails at the start block for a reason other than a missing Pool.

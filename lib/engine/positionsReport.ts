@@ -10,10 +10,12 @@ import type { Etherscan } from "@/lib/providers/etherscan";
 import type { RateFact } from "@/lib/providers/rpc";
 import {
   aaveReserves,
+  isNoCode,
   morphoParams,
   morphoReadsAt,
   morphoVaults,
   tokenMeta,
+  uniswapHoldsAt,
   uniswapReadsAt,
   type AaveReserve,
   type MorphoFacts,
@@ -107,10 +109,13 @@ export async function findPositions(o: {
   // ---------- Aave V3 ----------
   try {
     const byAsset = new Map<string, AaveReserve>();
+    const startUnread: string[] = [];
     for (const b of [o.endBlock, o.startBlock]) {
       const list = await aaveReserves(o.client, b).catch((e) => {
         if (b === o.endBlock) throw e;
-        return []; // the Pool may not exist yet at the start block
+        // No Pool yet at the start block: nothing to miss. Any other failure may hide a reserve dropped in the period.
+        if (!isNoCode(e)) startUnread.push(msg(e));
+        return [];
       });
       for (const r of list) if (!byAsset.has(r.asset)) byAsset.set(r.asset, r);
     }
@@ -124,10 +129,10 @@ export async function findPositions(o: {
       key: "positions_checked",
       subject: "aave_v3",
       label: "Aave V3 positions checked",
-      status: "complete",
+      status: startUnread.length > 0 ? "partial" : "complete",
       detail: `${reserves.length} reserves read from the Pool; ${entries.filter((e) => !e.liability).length} supplied and ${entries.filter((e) => e.liability).length} debt token(s) touched`,
       count: entries.length,
-      messages: [],
+      messages: startUnread.map((m) => `Aave V3 reserves could not be read at the start block (${m}): a reserve removed during the period may be missing.`),
     });
   } catch (e) {
     out.aaveUnavailable = true;
@@ -248,7 +253,14 @@ export async function findPositions(o: {
     let relevant = [...ids.entries()].filter(([, e]) => e.before > 0 || e.inPeriod || (e.lastOutTo && NFT_CUSTODIANS[e.lastOutTo])).map(([id]) => id);
     const toCheck = relevant.length;
     const capped = toCheck > MAX_UNISWAP_POSITIONS;
-    if (capped) relevant = relevant.slice(-MAX_UNISWAP_POSITIONS);
+    if (capped) {
+      // Open positions (liquidity or tokens owed at a boundary, or a failed check) and those moved in the period first, then the latest.
+      const quiet = relevant.filter((id) => !ids.get(id)!.inPeriod);
+      const [h0, h1] = await Promise.all([uniswapHoldsAt(o.client, quiet, o.startBlock), uniswapHoldsAt(o.client, quiet, o.endBlock)]);
+      const first = (id: string) => ids.get(id)!.inPeriod || h0[id] !== false || h1[id] !== false;
+      const keep = new Set([...relevant.filter((id) => !first(id)), ...relevant.filter(first)].slice(-MAX_UNISWAP_POSITIONS));
+      relevant = relevant.filter((id) => keep.has(id));
+    }
     const [open, close] = await Promise.all([uniswapReadsAt(o.client, relevant, o.startBlock), uniswapReadsAt(o.client, relevant, o.endBlock)]);
     const transfersInPeriod = rows.filter((t) => Number(t.blockNumber) > o.startBlock && Number(t.blockNumber) <= o.endBlock);
     const atTransfer = new Map<string, UniswapFacts | null>();
@@ -348,7 +360,7 @@ export async function findPositions(o: {
       messages: [
         ...custody,
         ...(failedReads.length > 0 ? [`${failedReads.length} Uniswap v3 position(s) could not be read at a boundary block.`] : []),
-        ...(capped ? [`Only the latest ${MAX_UNISWAP_POSITIONS} of ${toCheck} Uniswap v3 positions to check were read.`] : []),
+        ...(capped ? [`Only ${MAX_UNISWAP_POSITIONS} of ${toCheck} Uniswap v3 positions to check were read: open ones and those moved in the period first, then the latest.`] : []),
       ],
     });
   } catch (e) {

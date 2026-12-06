@@ -304,3 +304,27 @@ describe("DeFi fix: CoW Swap ETH orders outside the wallet's view", () => {
     expect(coverage.messages.join(" ")).toContain("1 possible refund(s)");
   });
 });
+
+describe("DeFi fix: venues of third-party fills", () => {
+  const venueOf = (logs: ReceiptLog[]) => {
+    const rc = receipts();
+    rc.set("0xf", logs);
+    return build(rc).report.swaps.find((s) => s.hash === "0xf")!.venue;
+  };
+  const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as Hex;
+  const word = (a: string) => `0x${"0".repeat(24)}${a.slice(2).toLowerCase()}` as Hex;
+
+  it("names a 2023 fill through the first UniswapX reactor", () => {
+    // ExclusiveDutchOrderReactor deployed in June 2023 (block 17545186) by the UniswapX deployer; fills from July 2023.
+    expect(venueOf([{ address: "0xe80bf394d190851e215d5f67b67f8f5a52783f1e", topics: [ZERO32], data: "0x" }])).toBe("UniswapX");
+  });
+
+  it("calls a 1inch fill Fusion only with Fusion evidence; a plain limit order fill is a limit order", () => {
+    const router = INTENTS.fusion.limitOrderProtocol;
+    const filled: ReceiptLog = { address: router, topics: [ZERO32], data: "0x" };
+    expect(venueOf([filled])).toBe("1inch Limit Order");
+    // The Fusion settlement emits no event: it shows only in the transfers it routes (fees and payout).
+    const payout: ReceiptLog = { address: USDC, topics: [TRANSFER, word(INTENTS.fusion.settlement), word(W)], data: "0x" };
+    expect(venueOf([filled, payout])).toBe("1inch Fusion");
+  });
+});

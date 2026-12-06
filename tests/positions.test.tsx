@@ -1064,8 +1064,8 @@ describe("findPositions disclosure", () => {
       client: {
         getBlock: async () => ({ timestamp: BigInt(END_TS) }),
         readContract: async (c: Call) => {
-          if (c.functionName === "getReservesList") return [];
           const v = o.read(c);
+          if (c.functionName === "getReservesList" && v === undefined) return [];
           if (v instanceof Error) throw v;
           return v;
         },
@@ -1093,7 +1093,36 @@ describe("findPositions disclosure", () => {
     const found = await find({ nfts, read: (c) => (c.functionName === "ownerOf" ? W : c.functionName === "positions" ? position(BigInt(0)) : c.functionName === "collect" ? [BigInt(0), BigInt(0)] : pool(c)) });
     const cov = found.coverage.find((c) => c.subject === "uniswap_v3")!;
     expect(cov.status).toBe("partial");
-    expect(cov.messages.join(" ")).toContain("Only the latest 40 of 41 Uniswap v3 positions to check were read.");
+    expect(cov.messages.join(" ")).toContain("Only 40 of 41 Uniswap v3 positions to check were read");
+  });
+
+  it("keeps an old open position when the cap cuts the list, ahead of newer empty ones", async () => {
+    // 41 position NFTs held since block 50: #1 (the oldest) still holds liquidity, #2 to #41 are empty.
+    const L = BigInt(10) ** BigInt(12);
+    const found = await find({
+      nfts: Array.from({ length: 41 }, (_, i) => nft(i + 1, 50, ZERO_ADDRESS, W)),
+      read: (c) => {
+        if (c.functionName === "ownerOf") return W;
+        if (c.functionName === "positions") return position((c.args![0] as bigint) === BigInt(1) ? L : BigInt(0));
+        if (c.functionName === "collect") return [BigInt(0), BigInt(0)];
+        return pool(c);
+      },
+    });
+    expect(found.closing[uniswapKey("1", 0)] ?? BigInt(0)).toBeGreaterThan(BigInt(0));
+    const cov = found.coverage.find((c) => c.subject === "uniswap_v3")!;
+    expect(cov.status).toBe("partial");
+    expect(cov.messages.join(" ")).toContain("Only 40 of 41 Uniswap v3 positions to check were read");
+  });
+
+  it("marks Aave V3 partial when the reserve list fails at the start block for a reason other than a missing Pool", async () => {
+    const atStart = (c: Call) => c.functionName === "getReservesList" && c.blockNumber === BigInt(100);
+    const broken = await find({ read: (c) => (atStart(c) ? new Error("HTTP request failed. Status: 503") : pool(c)) });
+    const cov = broken.coverage.find((c) => c.subject === "aave_v3")!;
+    expect(cov.status).toBe("partial");
+    expect(cov.messages.join(" ")).toContain("could not be read at the start block");
+    // Before the Pool was deployed there is no code at the start block: nothing to miss, still complete.
+    const early = await find({ read: (c) => (atStart(c) ? new Error('The contract function "getReservesList" returned no data ("0x").') : pool(c)) });
+    expect(early.coverage.find((c) => c.subject === "aave_v3")!.status).toBe("complete");
   });
 
   it("shows only fees as uncollected: principal waiting to be collected is already in the quantity", async () => {

@@ -202,7 +202,10 @@ export async function readReceipts(client: PublicClient, hashes: string[], cache
 function venueFromLogs(logs: ReceiptLog[]): string | null {
   const addrs = new Set(logs.map((l) => l.address.toLowerCase()));
   if (INTENTS.uniswapx.reactors.some((a) => addrs.has(a))) return INTENTS.uniswapx.protocol;
-  if (addrs.has(INTENTS.fusion.settlement) || addrs.has(INTENTS.fusion.limitOrderProtocol)) return INTENTS.fusion.protocol;
+  if (addrs.has(INTENTS.fusion.limitOrderProtocol)) {
+    const settlement = `0x${"0".repeat(24)}${INTENTS.fusion.settlement.slice(2)}`;
+    return logs.some((l) => l.topics.some((t) => t.toLowerCase() === settlement)) ? INTENTS.fusion.protocol : INTENTS.fusion.limitOrder;
+  }
   if (addrs.has(COW.settlement)) return "CoW Protocol";
   return null;
 }
@@ -331,7 +334,7 @@ export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: stri
   ];
   return {
     key: "intent_orders",
-    label: "Intent orders (CoW Swap, UniswapX, 1inch Fusion)",
+    label: "Intent orders (CoW Swap, UniswapX, 1inch)",
     status: failed > 0 || capped > 0 ? "partial" : "complete",
     detail: receipts.size === 0 ? "No intent orders to link" : `${linked} ETH order(s) linked, ${named} solver fill venue(s) named, ${receipts.size} receipt(s) read`,
     count: receipts.size - failed,

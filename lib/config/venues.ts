@@ -36,6 +36,8 @@ export const VENUES: Record<string, string> = {
   "0x04501b9b1d52e67f6862d157e00d13419d2d6e95": "CoW Swap (ETH order)",
   "0x00000011f84b9aa48e5f8aa8b9897600006289be": "UniswapX",
   "0x6000da47483062a0d734ba3dc7576ce6a0b645c4": "UniswapX",
+  "0x0000000015757c461808ea25eb309638b62681cf": "UniswapX",
+  "0xe80bf394d190851e215d5f67b67f8f5a52783f1e": "UniswapX",
   "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5": "1inch Fusion",
 };
 

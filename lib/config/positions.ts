@@ -95,12 +95,26 @@ export const INTENTS = {
   },
   uniswapx: {
     protocol: "UniswapX",
-    /** V2DutchOrderReactor and ExclusiveDutchOrderReactor (both built on Permit2). */
-    reactors: ["0x00000011f84b9aa48e5f8aa8b9897600006289be", "0x6000da47483062a0d734ba3dc7576ce6a0b645c4"],
+    /**
+     * Mainnet reactors (all built on Permit2): V2DutchOrderReactor, ExclusiveDutchOrderReactor
+     * and V3DutchOrderReactor from the UniswapX README, plus the first ExclusiveDutchOrderReactor
+     * (v1.0, June 2023, same deployer as V2), verified on Etherscan and filled in July 2023.
+     */
+    reactors: [
+      "0x00000011f84b9aa48e5f8aa8b9897600006289be",
+      "0x6000da47483062a0d734ba3dc7576ce6a0b645c4",
+      "0x0000000015757c461808ea25eb309638b62681cf",
+      "0xe80bf394d190851e215d5f67b67f8f5a52783f1e",
+    ],
   },
   fusion: {
     protocol: "1inch Fusion",
-    /** Fusion Settlement; its constructor points at the 1inch Limit Order Protocol v4 below. */
+    /** Name of a Limit Order Protocol fill with no Fusion evidence: plain limit orders run on it too. */
+    limitOrder: "1inch Limit Order",
+    /**
+     * Fusion Settlement; its constructor points at the 1inch Limit Order Protocol v4 below. It emits
+     * no event: a receipt shows it only in the transfers it routes (fees and the payout).
+     */
     settlement: "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5",
     limitOrderProtocol: "0x111111125421ca6dc452d289314280a0f8842a65",
   },

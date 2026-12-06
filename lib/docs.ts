@@ -158,7 +158,7 @@ export const DOCS: DocSection[] = [
     title: "Swaps",
     blocks: [
       { p: "Every trade with venue, sold and bought legs, USD value, effective price, cost basis and swap result. The result says which lots it used: historical cost (lots from before the start), period basis (the start-date price), in-period lots, or a mix. With no price on either side, no result is posted and the cost basis carries to what was received." },
-      { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch Fusion. No gas is charged when a solver sent the transaction." },
+      { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch (Fusion and limit orders). No gas is charged when a solver sent the transaction." },
     ],
   },
   {
@@ -210,7 +210,7 @@ export const DOCS: DocSection[] = [
           "Tax summary: calendar years in UTC, no country rules and no tax amounts. Transfers to an exchange or your own wallets are not sales the app can see. Coins received from outside cost their value at receipt.",
           "Cost basis history: up to 20,000 rows per list; beyond it, opening balances use the start-date price. NFTs are not covered.",
           "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow. A token minted to or burned from the wallet (0x0) is a contract flow, never a transfer between wallets.",
-          "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report.",
+          "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report, open ones first.",
           "CoW Swap ETH orders filled together in one settlement, or paying another address, stay flagged contract flows.",
         ],
       },

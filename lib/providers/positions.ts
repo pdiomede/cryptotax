@@ -29,7 +29,7 @@ async function retry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
 const errText = (e: unknown) => String((e as Error)?.message ?? e ?? "");
 const isRevert = (e: unknown) => /revert/i.test(errText(e));
 /** The contract has no code at the block (not deployed yet): viem's zero-data error. */
-const isNoCode = (e: unknown) => /returned no data \("0x"\)/.test(errText(e));
+export const isNoCode = (e: unknown) => /returned no data \("0x"\)/.test(errText(e));
 
 async function inChunks<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
@@ -236,6 +236,24 @@ export interface UniswapFacts {
   tokensOwed0: bigint;
   tokensOwed1: bigint;
   feeSource: "static_collect" | "tokens_owed";
+}
+
+/**
+ * Whether each position holds liquidity or tokens owed at the block: true, false (empty, burned
+ * or not minted yet), or null when the read failed. One call per position, for ranking under the cap.
+ */
+export async function uniswapHoldsAt(client: Client, tokenIds: string[], block: number): Promise<Record<string, boolean | null>> {
+  const blockNumber = BigInt(block);
+  const zero = BigInt(0);
+  const entries = await inChunks(tokenIds, 20, async (id): Promise<[string, boolean | null]> => {
+    try {
+      const p = (await retry(() => client.readContract({ address: UNISWAP_V3.npm as `0x${string}`, abi: NPM_ABI, functionName: "positions", args: [BigInt(id)], blockNumber }))) as readonly bigint[];
+      return [id, p[7] > zero || p[10] > zero || p[11] > zero];
+    } catch (e) {
+      return [id, isRevert(e) || isNoCode(e) ? false : null];
+    }
+  });
+  return Object.fromEntries(entries);
 }
 
 export async function uniswapReadsAt(
