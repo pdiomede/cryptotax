@@ -351,7 +351,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
   // ---------- Intent swaps: link CoW Swap ETH orders, name the venue of solver fills ----------
   const intentHashes = intentCandidates(groups, w);
   const settledHash = new Set(groups.filter((g) => g.ts < now - 3600).map((g) => g.hash));
-  const read = intentHashes.length > 0 ? await readReceipts(client, intentHashes, (h) => settledHash.has(h)) : { receipts: new Map(), fusionInput: new Map(), capped: 0 };
+  const read = intentHashes.length > 0 ? await readReceipts(client, intentHashes, (h) => settledHash.has(h), w) : { receipts: new Map(), fusionInput: new Map(), capped: 0 };
   coverage.push(applyIntents(groups, read.receipts, w, { capped: read.capped, fusionInput: read.fusionInput }));
 
   // ---------- Cost basis from the full wallet history, EUR rates ----------

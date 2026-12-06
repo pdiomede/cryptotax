@@ -38,7 +38,10 @@ export const VENUES: Record<string, string> = {
   "0x6000da47483062a0d734ba3dc7576ce6a0b645c4": "UniswapX",
   "0x0000000015757c461808ea25eb309638b62681cf": "UniswapX",
   "0xe80bf394d190851e215d5f67b67f8f5a52783f1e": "UniswapX",
+  "0xfb2809a5314473e1165f6b58018e20ed8f07b840": "1inch Fusion",
+  "0xabd4e5fb590aa132749bbf2a04ea57efbaac399e": "1inch Fusion",
   "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5": "1inch Fusion",
+  "0x399740157391a9f1bf4e9921a8834f9bc8f2678e": "1inch Fusion",
 };
 
 export function venueName(address: string | null | undefined): string | null {

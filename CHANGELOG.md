@@ -150,5 +150,6 @@ All notable changes to this project are documented in this file. One version per
 - A Morpho market whose reads fail at both blocks is listed as "Read failed", no longer left out of the positions table.
 - The Uniswap v3 cap keeps open positions and those moved in the period first, no longer only the newest NFTs.
 - 2023 fills through the first UniswapX reactor are named UniswapX; the V3 Dutch reactor is listed too.
-- A 1inch fill is called Fusion only when the Fusion settlement shows in its logs or transaction input, otherwise "1inch Limit Order".
+- A 1inch fill is called Fusion only when the wallet's own order is Fusion (decoded from the transaction input, or paid by a settlement), otherwise "1inch Limit Order"; resolver batches mixing both are told apart.
+- All four mainnet Fusion settlements are recognized (2024 to now), not only the one in the 1inch README.
 - Aave V3 coverage is partial when the reserve list fails at the start block for a reason other than a missing Pool.
