@@ -1052,3 +1052,84 @@ describe("DeFi fix: Uniswap v3 position timeline", () => {
     expect(bridgeAddsUp(r)).toBe(true);
   });
 });
+
+// ---------- Disclosure fixes in findPositions ----------
+
+describe("findPositions disclosure", () => {
+  type Call = { address: string; functionName: string; args?: unknown[]; blockNumber?: bigint };
+  const POOL = "0x9001000000000000000000000000000000000002";
+  const find = (o: { nfts?: EsNftTx[]; logs?: (address: string, topics: Record<string, string>, from: number, to: number) => EsLog[]; read: (c: Call) => unknown; startBlock?: number; endBlock?: number }) =>
+    findPositions({
+      es: { tokennfttx: async () => o.nfts ?? [], logs: async (a: string, t: Record<string, string>, f: number, to: number) => (o.logs ? o.logs(a, t, f, to) : []) } as never,
+      client: {
+        getBlock: async () => ({ timestamp: BigInt(END_TS) }),
+        readContract: async (c: Call) => {
+          if (c.functionName === "getReservesList") return [];
+          const v = o.read(c);
+          if (v instanceof Error) throw v;
+          return v;
+        },
+      } as never,
+      wallet: W,
+      startBlock: o.startBlock ?? 100,
+      endBlock: o.endBlock ?? 200,
+      endTs: END_TS,
+      discovered: new Map(),
+      vaultCandidates: [],
+      cacheHistory: false,
+      cachePeriod: false,
+    });
+  const nft = (id: number, block: number, from: string, to: string): EsNftTx =>
+    ({ blockNumber: String(block), timeStamp: String(ts(block)), hash: `0xnft${id}${block}`, from, to, contractAddress: UNISWAP_V3.npm, tokenID: String(id), transactionIndex: "0" }) as EsNftTx;
+  const pool = (c: Call) => (c.functionName === "getPool" ? POOL : c.functionName === "slot0" ? [sqrtRatioAtTick(200000), 200000, 0, 0, 0, 0, true] : undefined);
+  const position = (liquidity: bigint, owed0 = BigInt(0), owed1 = BigInt(0)) => [BigInt(0), ZERO_ADDRESS, USDC, WETH_ADDRESS, 500, 190000, 210000, liquidity, BigInt(0), BigInt(0), owed0, owed1];
+
+  it("counts the positions to check, not every NFT in the history, when the cap cuts the list", async () => {
+    // 41 position NFTs still held at the start, plus 10 sent away before it (nothing to check).
+    const nfts = [
+      ...Array.from({ length: 41 }, (_, i) => nft(i + 1, 50, ZERO_ADDRESS, W)),
+      ...Array.from({ length: 10 }, (_, i) => [nft(i + 101, 40, ZERO_ADDRESS, W), nft(i + 101, 45, W, EOA)]).flat(),
+    ];
+    const found = await find({ nfts, read: (c) => (c.functionName === "ownerOf" ? W : c.functionName === "positions" ? position(BigInt(0)) : c.functionName === "collect" ? [BigInt(0), BigInt(0)] : pool(c)) });
+    const cov = found.coverage.find((c) => c.subject === "uniswap_v3")!;
+    expect(cov.status).toBe("partial");
+    expect(cov.messages.join(" ")).toContain("Only the latest 40 of 41 Uniswap v3 positions to check were read.");
+  });
+
+  it("shows only fees as uncollected: principal waiting to be collected is already in the quantity", async () => {
+    // #21: all liquidity removed at block 150 (400 USDC and 0.2 WETH), not collected by the cutoff; 5 USDC of fees.
+    const L = BigInt(10) ** BigInt(12);
+    const end = (b?: bigint) => b === BigInt(200);
+    const found = await find({
+      nfts: [nft(21, 50, ZERO_ADDRESS, W)],
+      logs: (a, t) => (a === UNISWAP_V3.npm && t.topic1 === topicOf("0x15") ? [npmAt("DecreaseLiquidity", 21, [L, e6("400"), e18("0.2")], 150, "0xremove")] : []),
+      read: (c) => {
+        if (c.functionName === "ownerOf") return W;
+        if (c.functionName === "positions") return end(c.blockNumber) ? position(BigInt(0), e6("405"), e18("0.2")) : position(L);
+        if (c.functionName === "collect") return end(c.blockNumber) ? [e6("405"), e18("0.2")] : [BigInt(0), BigInt(0)];
+        return pool(c);
+      },
+    });
+    const k0 = uniswapKey("21", 0);
+    const k1 = uniswapKey("21", 1);
+    expect(found.closing[k0]).toBe(e6("400"));
+    expect(found.status.get(k0)!.closing.collectible).toBe(e6("5"));
+    expect(found.status.get(k1)!.closing.collectible).toBe(BigInt(0));
+  });
+
+  it("lists a Morpho market whose reads failed at both blocks, as read failed, instead of dropping it", async () => {
+    // A supply before the start, no event in the period, and both position reads fail.
+    const supply = log(18_950_000, "0xold", "Supply", [topicOf(W), topicOf(W)], [e6("1000"), BigInt(1000) * BigInt(10) ** BigInt(12)]);
+    const found = await find({
+      startBlock: 19_000_000,
+      endBlock: 19_100_000,
+      logs: (a, t) => (a === MORPHO.blue && t.topic3 ? [supply] : []),
+      read: (c) =>
+        c.functionName === "idToMarketParams" ? [USDC, WETH_ADDRESS, RANDOM_CONTRACT, MORPHO.adaptiveCurveIrm, BigInt("860000000000000000")] : new Error("HTTP request failed. Status: 503"),
+    });
+    const keys = (["supply", "collateral", "borrow"] as const).map((s) => morphoKey(MARKET, s));
+    expect(found.entries.map((e) => e.key)).toEqual(keys);
+    expect(keys.map((k) => [found.status.get(k)!.opening.status, found.status.get(k)!.closing.status])).toEqual(keys.map(() => ["read_failed", "read_failed"]));
+    expect(found.coverage.find((c) => c.subject === "morpho_blue")!.status).toBe("partial");
+  }, 15_000);
+});

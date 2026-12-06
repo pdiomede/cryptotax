@@ -190,7 +190,9 @@ export async function findPositions(o: {
       const f1 = close.facts[mp.id];
       const inPeriod = events.some((e) => e.id === mp.id && e.block > o.startBlock && e.block <= o.endBlock);
       const held = (f: MorphoFacts | null | undefined) => !!f && (f.supplyShares > BigInt(0) || f.borrowShares > BigInt(0) || f.collateral > BigInt(0));
-      if (!inPeriod && !held(f0) && !held(f1)) continue;
+      // With no event in the period one good read settles it; with both reads failed the market is listed as read failed.
+      const unread = open.failed.includes(mp.id) && close.failed.includes(mp.id);
+      if (!inPeriod && !held(f0) && !held(f1) && !unread) continue;
       active++;
       const loan = metaOf(mp.loanToken) ?? { symbol: "?", decimals: 18 };
       const coll = metaOf(mp.collateralToken) ?? { symbol: "?", decimals: 18 };
@@ -244,7 +246,8 @@ export async function findPositions(o: {
     }
     // Held at the start (net transfers in), moved in the period, or held by a custodian the wallet sent it to.
     let relevant = [...ids.entries()].filter(([, e]) => e.before > 0 || e.inPeriod || (e.lastOutTo && NFT_CUSTODIANS[e.lastOutTo])).map(([id]) => id);
-    const capped = relevant.length > MAX_UNISWAP_POSITIONS;
+    const toCheck = relevant.length;
+    const capped = toCheck > MAX_UNISWAP_POSITIONS;
     if (capped) relevant = relevant.slice(-MAX_UNISWAP_POSITIONS);
     const [open, close] = await Promise.all([uniswapReadsAt(o.client, relevant, o.startBlock), uniswapReadsAt(o.client, relevant, o.endBlock)]);
     const transfersInPeriod = rows.filter((t) => Number(t.blockNumber) > o.startBlock && Number(t.blockNumber) <= o.endBlock);
@@ -325,8 +328,14 @@ export async function findPositions(o: {
       endTs: o.endTs,
     });
     out.movements.push(...timeline.movements);
-    for (const [k, owed] of timeline.owedAtEnd) out.closing[k] = (out.closing[k] ?? BigInt(0)) + owed;
-    for (const [k, owed] of timeline.owedAtStart) out.opening[k] = (out.opening[k] ?? BigInt(0)) + owed;
+    // Owed principal is part of the position quantity: the collectible amount shown apart is what remains (fees).
+    const counted = (side: "opening" | "closing", k: string, owed: bigint) => {
+      out[side][k] = (out[side][k] ?? BigInt(0)) + owed;
+      const x = out.status.get(k)?.[side];
+      if (x && x.collectible !== undefined && x.collectible !== null) x.collectible = x.collectible > owed ? x.collectible - owed : BigInt(0);
+    };
+    for (const [k, owed] of timeline.owedAtEnd) counted("closing", k, owed);
+    for (const [k, owed] of timeline.owedAtStart) counted("opening", k, owed);
     for (const [h, list] of timeline.collects) out.collects.set(h, list);
     const failedReads = [...new Set([...open.failed, ...close.failed, ...innerFailed])];
     out.coverage.push({
@@ -339,7 +348,7 @@ export async function findPositions(o: {
       messages: [
         ...custody,
         ...(failedReads.length > 0 ? [`${failedReads.length} Uniswap v3 position(s) could not be read at a boundary block.`] : []),
-        ...(capped ? [`Only the latest ${MAX_UNISWAP_POSITIONS} of ${ids.size} Uniswap v3 positions were read.`] : []),
+        ...(capped ? [`Only the latest ${MAX_UNISWAP_POSITIONS} of ${toCheck} Uniswap v3 positions to check were read.`] : []),
       ],
     });
   } catch (e) {

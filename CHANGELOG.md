@@ -145,3 +145,6 @@ All notable changes to this project are documented in this file. One version per
 - CoW Swap ETH orders placed from a smart account are linked to their fills.
 - A CoW Swap ETH order that pays another address is no longer called open.
 - A refund of a CoW Swap ETH order placed before the start is read and flagged, like an early order's fill.
+- The Uniswap v3 cap message counts the positions to check, not every NFT in the history.
+- Uncollected Uniswap v3 amounts show fees only: principal waiting to be collected is already in the quantity.
+- A Morpho market whose reads fail at both blocks is listed as "Read failed", no longer left out of the positions table.

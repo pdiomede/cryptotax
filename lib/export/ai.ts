@@ -453,7 +453,7 @@ const POSITION_FACTS: Fields<PositionFacts> = {
   usd: "Value, or null (no price, or a failed read: never a silent 0).",
   valuationMethod: "How it was valued, or null.",
   status: "held, not_held, unsupported_custody or read_failed.",
-  collectible: "Uniswap v3: fees and owed tokens collectible at the block (shown, not counted), or null.",
+  collectible: "Uniswap v3: fees collectible at the block (shown, not counted; owed principal is in qty), or null.",
   collectibleSource: "static_collect, tokens_owed or null.",
 };
 
