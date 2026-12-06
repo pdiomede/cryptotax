@@ -28,6 +28,18 @@ export interface ReceiptLog {
 }
 /** Logs per transaction hash; null when the receipt could not be read. */
 export type Receipts = Map<string, ReceiptLog[] | null>;
+/**
+ * Per 1inch fill whose logs do not show the Fusion settlement: whether the transaction input names
+ * it (the order's extension points at it), or null when the transaction could not be read.
+ */
+export type FusionInputs = Map<string, boolean | null>;
+
+const FUSION = INTENTS.fusion;
+const SETTLEMENT_WORD = `0x${"0".repeat(24)}${FUSION.settlement.slice(2)}`;
+/** A Limit Order Protocol fill (Fusion or plain limit order). */
+const isLopFill = (logs: ReceiptLog[]) => logs.some((l) => l.address.toLowerCase() === FUSION.limitOrderProtocol);
+/** The settlement emits no event: it shows in the logs only in the transfers it routes (fees and the payout). */
+const settlementInLogs = (logs: ReceiptLog[]) => logs.some((l) => l.topics.some((t) => t.toLowerCase() === SETTLEMENT_WORD));
 
 export interface CowOrder {
   sellToken: string;
@@ -176,36 +188,58 @@ async function retry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   }
 }
 
-/** Receipt logs from the archive node, cached for settled transactions. Capped; the rest stay unread (null). */
-export async function readReceipts(client: PublicClient, hashes: string[], cacheable: (hash: string) => boolean): Promise<{ receipts: Receipts; capped: number }> {
+/** Whether the transaction input names the Fusion settlement; cached for settled transactions. */
+async function readFusionInput(client: PublicClient, hash: string, cacheable: boolean): Promise<boolean | null> {
+  const hit = await cacheGet<{ fusion: boolean }>("fusioninput", hash);
+  if (hit) return hit.fusion;
+  try {
+    const tx = await retry(() => client.getTransaction({ hash: hash as Hex }));
+    const fusion = tx.input.toLowerCase().includes(FUSION.settlement.slice(2));
+    if (cacheable) await cacheSet("fusioninput", hash, { fusion });
+    return fusion;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Receipt logs from the archive node, cached for settled transactions. Capped; the rest stay unread
+ * (null). For a 1inch fill whose logs do not show the Fusion settlement, the input is read too.
+ */
+export async function readReceipts(
+  client: PublicClient,
+  hashes: string[],
+  cacheable: (hash: string) => boolean,
+): Promise<{ receipts: Receipts; fusionInput: FusionInputs; capped: number }> {
   const receipts: Receipts = new Map();
+  const fusionInput: FusionInputs = new Map();
   const list = hashes.slice(0, MAX_RECEIPTS);
   for (let i = 0; i < list.length; i += 5) {
     await Promise.all(
       list.slice(i, i + 5).map(async (hash) => {
-        const hit = await cacheGet<ReceiptLog[]>("receipts", hash);
-        if (hit) return receipts.set(hash, hit);
-        try {
-          const r = await retry(() => client.getTransactionReceipt({ hash: hash as Hex }));
-          const logs = r.logs.map((l) => ({ address: l.address.toLowerCase(), topics: [...l.topics], data: l.data }));
-          receipts.set(hash, logs);
-          if (cacheable(hash)) await cacheSet("receipts", hash, logs);
-        } catch {
-          receipts.set(hash, null);
+        let logs = (await cacheGet<ReceiptLog[]>("receipts", hash)) ?? null;
+        if (!logs) {
+          try {
+            const r = await retry(() => client.getTransactionReceipt({ hash: hash as Hex }));
+            logs = r.logs.map((l) => ({ address: l.address.toLowerCase(), topics: [...l.topics], data: l.data }));
+            if (cacheable(hash)) await cacheSet("receipts", hash, logs);
+          } catch {
+            logs = null;
+          }
         }
+        receipts.set(hash, logs);
+        if (logs && isLopFill(logs) && !settlementInLogs(logs)) fusionInput.set(hash, await readFusionInput(client, hash, cacheable(hash)));
       }),
     );
   }
-  return { receipts, capped: Math.max(0, hashes.length - list.length) };
+  return { receipts, fusionInput, capped: Math.max(0, hashes.length - list.length) };
 }
 
-function venueFromLogs(logs: ReceiptLog[]): string | null {
+/** Fusion needs evidence (the settlement in the logs or the input); otherwise a 1inch fill is a limit order. */
+function venueFromLogs(logs: ReceiptLog[], fusionInput: boolean | null | undefined): string | null {
   const addrs = new Set(logs.map((l) => l.address.toLowerCase()));
   if (INTENTS.uniswapx.reactors.some((a) => addrs.has(a))) return INTENTS.uniswapx.protocol;
-  if (addrs.has(INTENTS.fusion.limitOrderProtocol)) {
-    const settlement = `0x${"0".repeat(24)}${INTENTS.fusion.settlement.slice(2)}`;
-    return logs.some((l) => l.topics.some((t) => t.toLowerCase() === settlement)) ? INTENTS.fusion.protocol : INTENTS.fusion.limitOrder;
-  }
+  if (isLopFill(logs)) return settlementInLogs(logs) || fusionInput === true ? FUSION.protocol : FUSION.limitOrder;
   if (addrs.has(COW.settlement)) return "CoW Protocol";
   return null;
 }
@@ -216,8 +250,15 @@ function venueFromLogs(logs: ReceiptLog[]): string | null {
  * ORDER (place), each fill a SWAP that sells the order's ETH, each refund ORDER (refund).
  * An order still open at the cutoff stays a provisional contract outflow, with a flag.
  */
-export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: string, capped = 0): CoverageCheck {
+export function applyIntents(
+  groups: TxGroup[],
+  receipts: Receipts,
+  wallet: string,
+  extra: { capped?: number; fusionInput?: FusionInputs } = {},
+): CoverageCheck {
   const w = wallet.toLowerCase();
+  const capped = extra.capped ?? 0;
+  const fusionInput: FusionInputs = extra.fusionInput ?? new Map();
   const failed = [...receipts.values()].filter((r) => r === null).length;
   const decoded = new Map<string, Decoded[]>();
   for (const [hash, logs] of receipts) if (logs) decoded.set(hash, decode(logs));
@@ -313,13 +354,15 @@ export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: stri
   }
 
   let named = 0;
+  let unchecked = 0;
   for (const g of groups) {
     if (!needsVenue(g, w)) continue;
     const logs = receipts.get(g.hash);
-    const v = logs ? venueFromLogs(logs) : null;
+    const v = logs ? venueFromLogs(logs, fusionInput.get(g.hash)) : null;
     if (v) {
       g.venue = v;
       named++;
+      if (v === FUSION.limitOrder && fusionInput.get(g.hash) === null) unchecked++;
     }
   }
 
@@ -331,11 +374,12 @@ export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: stri
     ...(shared > 0 ? [`${shared} CoW Swap ETH order(s) filled in one settlement with another of the wallet's orders: not linked, counted as contract flows.`] : []),
     ...(failed > 0 ? [`${failed} transaction receipt(s) could not be read: those orders and venues are not linked.`] : []),
     ...(capped > 0 ? [`Only the first ${MAX_RECEIPTS} receipts were read; ${capped} more were skipped.`] : []),
+    ...(unchecked > 0 ? [`${unchecked} 1inch fill(s) could not be checked for Fusion (transaction not read): named "${FUSION.limitOrder}".`] : []),
   ];
   return {
     key: "intent_orders",
     label: "Intent orders (CoW Swap, UniswapX, 1inch)",
-    status: failed > 0 || capped > 0 ? "partial" : "complete",
+    status: failed > 0 || capped > 0 || unchecked > 0 ? "partial" : "complete",
     detail: receipts.size === 0 ? "No intent orders to link" : `${linked} ETH order(s) linked, ${named} solver fill venue(s) named, ${receipts.size} receipt(s) read`,
     count: receipts.size - failed,
     messages,

@@ -5,7 +5,7 @@ import { ETH_KEY, WETH_ADDRESS } from "@/lib/config/tokens";
 import { D } from "@/lib/decimal";
 import { groupAndClassify } from "@/lib/engine/classify";
 import { computeReport } from "@/lib/engine/compute";
-import { applyIntents, COW_DOMAIN_SEPARATOR, cowOrderUid, intentCandidates, type CowOrder, type ReceiptLog, type Receipts } from "@/lib/engine/intents";
+import { applyIntents, COW_DOMAIN_SEPARATOR, cowOrderUid, intentCandidates, readReceipts, type CowOrder, type FusionInputs, type ReceiptLog, type Receipts } from "@/lib/engine/intents";
 import { normalize } from "@/lib/engine/normalize";
 import { FLAG } from "@/lib/labels";
 import type { CounterpartyType, EsInternalTx, EsNormalTx, EsTokenTx, RawWalletData } from "@/lib/types";
@@ -98,13 +98,13 @@ const receipts = (): Receipts =>
     ["0xf", [{ address: REACTOR, topics: [ZERO32], data: "0x" }]],
   ]);
 
-function build(rc: Receipts = receipts()) {
+function build(rc: Receipts = receipts(), fusionInput?: FusionInputs) {
   const assets = coreAssets();
   const n = normalize(W, wallet());
   const universe = new Set(assets.keys());
   const groups = groupAndClassify(n, { wallet: W, universe, symbolOf: (k) => assets.get(k)?.symbol ?? "?", counterpartyType: cpType });
   const candidates = intentCandidates(groups, W);
-  const coverage = applyIntents(groups, rc, W);
+  const coverage = applyIntents(groups, rc, W, { fusionInput });
   const gas = BigInt(4) * BigInt(10) ** BigInt(15);
   const report = computeReport({
     scope: "core",
@@ -306,10 +306,10 @@ describe("DeFi fix: CoW Swap ETH orders outside the wallet's view", () => {
 });
 
 describe("DeFi fix: venues of third-party fills", () => {
-  const venueOf = (logs: ReceiptLog[]) => {
+  const venueOf = (logs: ReceiptLog[], fusionInput?: FusionInputs) => {
     const rc = receipts();
     rc.set("0xf", logs);
-    return build(rc).report.swaps.find((s) => s.hash === "0xf")!.venue;
+    return build(rc, fusionInput).report.swaps.find((s) => s.hash === "0xf")!.venue;
   };
   const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as Hex;
   const word = (a: string) => `0x${"0".repeat(24)}${a.slice(2).toLowerCase()}` as Hex;
@@ -326,5 +326,51 @@ describe("DeFi fix: venues of third-party fills", () => {
     // The Fusion settlement emits no event: it shows only in the transfers it routes (fees and payout).
     const payout: ReceiptLog = { address: USDC, topics: [TRANSFER, word(INTENTS.fusion.settlement), word(W)], data: "0x" };
     expect(venueOf([filled, payout])).toBe("1inch Fusion");
+  });
+});
+
+describe("1inch Fusion from the transaction input", () => {
+  const ROUTER = INTENTS.fusion.limitOrderProtocol;
+  const filled: ReceiptLog = { address: ROUTER, topics: [ZERO32], data: "0x" };
+  const swapOf = (fusionInput: FusionInputs) => {
+    const rc = receipts();
+    rc.set("0xf", [filled]);
+    const { report, coverage } = build(rc, fusionInput);
+    return { venue: report.swaps.find((s) => s.hash === "0xf")!.venue, coverage };
+  };
+
+  it("names a fill Fusion when its input carries the Fusion settlement, even with no settlement transfer", () => {
+    expect(swapOf(new Map([["0xf", true]])).venue).toBe("1inch Fusion");
+    expect(swapOf(new Map([["0xf", false]])).venue).toBe("1inch Limit Order");
+  });
+
+  it("keeps the limit order name and marks the check partial when the input could not be read", () => {
+    const { venue, coverage } = swapOf(new Map([["0xf", null]]));
+    expect(venue).toBe("1inch Limit Order");
+    expect(coverage.status).toBe("partial");
+    expect(coverage.messages.join(" ")).toContain("1 1inch fill(s) could not be checked for Fusion");
+  });
+
+  it("reads the input only for 1inch fills the logs do not already settle", async () => {
+    const settlementWord = `0x${"0".repeat(24)}${INTENTS.fusion.settlement.slice(2)}`;
+    const logsOf: Record<string, ReceiptLog[]> = {
+      "0x01": [filled], // plain limit order: input without the settlement
+      "0x02": [filled], // Fusion fill without fee routing: the settlement only in the input
+      "0x03": [filled, { address: USDC, topics: [ZERO32, settlementWord, ZERO32], data: "0x" }], // the logs already show Fusion
+      "0x04": [{ address: SETTLEMENT, topics: [ZERO32], data: "0x" }], // CoW: no 1inch log
+      "0x05": [filled], // the transaction cannot be read
+    };
+    const asked: string[] = [];
+    const client = {
+      getTransactionReceipt: async ({ hash }: { hash: string }) => ({ logs: logsOf[hash].map((l) => ({ ...l, data: l.data as Hex })) }),
+      getTransaction: async ({ hash }: { hash: string }) => {
+        asked.push(hash);
+        if (hash === "0x05") throw new Error("HTTP request failed. Status: 503");
+        return { input: hash === "0x02" ? `0xdeadbeef${"00".repeat(40)}${INTENTS.fusion.settlement.slice(2).toUpperCase()}` : "0xdeadbeef" };
+      },
+    };
+    const { fusionInput } = await readReceipts(client as never, Object.keys(logsOf), () => false);
+    expect([...new Set(asked)].sort()).toEqual(["0x01", "0x02", "0x05"]);
+    expect(Object.fromEntries(fusionInput)).toEqual({ "0x01": false, "0x02": true, "0x05": null });
   });
 });
