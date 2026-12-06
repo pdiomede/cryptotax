@@ -1,5 +1,5 @@
 import { getAddress, isAddress } from "viem";
-import { STAKING_BY_KEY, stakingAssetInfo, type StakingAsset } from "@/lib/config/staking";
+import { STAKING_BY_KEY, ZERO_ADDRESS, stakingAssetInfo, type StakingAsset } from "@/lib/config/staking";
 import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS, isRebasing, priceIdOf as basePriceIdOf, tokenPriceId } from "@/lib/config/tokens";
 import { VENUES } from "@/lib/config/venues";
 import { D } from "@/lib/decimal";
@@ -246,7 +246,8 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
   for (const [read, block] of [[openRead, startBlock], [closeRead, endBlock]] as const) {
     for (const k of read.unread) {
       const a = universe.get(k);
-      if (a && !a.core) {
+      // A verified staking token or position stays listed, like a core asset, so its conversions stay linked.
+      if (a && !a.core && !registry.has(k)) {
         // A non-core token whose balanceOf keeps failing (after retries): exclude it as unsupported.
         unsupported.add(k);
         unreadNotes.push(`${a.symbol}: the balance at block ${block} could not be read, so the token is excluded as unsupported.`);
@@ -309,7 +310,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
   const lookup = new Set<string>();
   for (const g of draft) {
     if (g.category !== "TRANSFER_IN" && g.category !== "TRANSFER_OUT") continue;
-    for (const l of g.legs) if (l.counterparty.startsWith("0x") && !VENUES[l.counterparty]) lookup.add(l.counterparty);
+    for (const l of g.legs) if (l.counterparty.startsWith("0x") && l.counterparty !== ZERO_ADDRESS && !VENUES[l.counterparty]) lookup.add(l.counterparty);
   }
   let toCheck = [...lookup];
   const capped = toCheck.length > MAX_COUNTERPARTY_LOOKUPS;
@@ -328,6 +329,8 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
     ],
   });
   const counterpartyType = (a: string): CounterpartyType => {
+    // A mint or burn (0x0) is a token contract acting, never a wallet, though 0x0 has no code.
+    if (a === ZERO_ADDRESS) return "contract";
     if (types[a]) return types[a];
     if (VENUES[a] || a === WETH_ADDRESS || coreMap.has(a)) return "contract";
     return "unknown";

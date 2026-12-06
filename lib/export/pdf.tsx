@@ -368,7 +368,7 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
                   ? { t: `Unreconciled ${qty(x.unexplainedQty, { sign: true })}`, color: C.neg }
                   : `${qty(x.rebaseQty, { sign: true })}${x.rebaseEvidence === "shares_unchanged" ? " (shares unchanged)" : x.rebaseEvidence === "share_rate" ? " (share rate)" : ""}`,
                 qty(x.closing.qty),
-                `${x.opening.conversionRate ? qty(x.opening.conversionRate) : "n/a"} / ${x.closing.conversionRate ? qty(x.closing.conversionRate) : "n/a"} ${x.underlyingSymbol}`,
+                `${x.opening.conversionRate ? qty(x.opening.conversionRate) : "n/a"} / ${x.closing.conversionRate ? qty(x.closing.conversionRate) : "n/a"} ${x.underlyingSymbol} per ${x.kind === "shares" ? "share" : x.symbol}`,
                 x.kind === "shares" ? "-" : x.rateChangeUnderlying === null ? "n/a" : `${qty(x.rateChangeUnderlying, { sign: true })} ${x.underlyingSymbol}`,
                 fmtUsd(x.closing.usd),
                 x.closing.valuationMethod ? { t: VALUATION_LABEL[x.closing.valuationMethod], color: x.closing.valuationMethod === "conversion_estimate" ? C.warnText : C.ink } : "n/a",
@@ -596,7 +596,9 @@ function TaxBlock({ r }: { r: Report }) {
     ["If you cash out at cutoff", t.cashOut.realizedPlusUnrealized.usd, t.cashOut.realizedPlusUnrealized.eur, true, "capital result, income on top"],
   ];
   const rateNote =
-    toNum(t.rateChanges.usd) !== 0
+    t.rateChanges.usd === null
+      ? ["The value change of wrapped staking and savings tokens through their conversion rate is n/a: a conversion rate or a price is missing."]
+      : toNum(t.rateChanges.usd) !== 0
       ? [`Wrapped staking and savings tokens changed in value by ${fmtUsd(t.rateChanges.usd, { sign: true })}${t.rateChanges.eur !== null ? ` (EUR ${eurNum(t.rateChanges.eur, { sign: true })})` : ""} through their conversion rate, without new units: part of the unrealized result, not income received.`]
       : [];
   // The disclaimer note repeats the subtitle; the other notes go right under it, so the page stays one page.

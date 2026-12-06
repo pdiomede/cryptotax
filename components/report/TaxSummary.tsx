@@ -216,6 +216,9 @@ export function TaxSummary({ report, actions }: { report: Report; actions: React
         {t.notes.map((n) => (
           <li key={n}>{n}</li>
         ))}
+        {t.rateChanges.usd === null && (
+          <li>The value change of wrapped staking and savings tokens through their conversion rate is n/a: a conversion rate or a price is missing.</li>
+        )}
         {toNum(t.rateChanges.usd) !== 0 && (
           <li>
             Wrapped staking and savings tokens (wstETH, sUSDS and similar) changed in value by {minus(fmtUsd(t.rateChanges.usd, { sign: true }))}

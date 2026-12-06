@@ -168,7 +168,7 @@ export function methodNotes(scope: Scope, opts: { costMethod?: CostMethod; basis
     "Gas is reported at fair market value when paid; ETH spent on gas leaves the lots at cost.",
     `Staking and savings tokens (${LST_ASSETS.map((x) => x.symbol).join(", ")}, plus the allowlisted ERC-4626 vaults) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.`,
     `Valuation of staking and savings tokens: their own market quote; when it is missing or its confidence is under 0.9, underlying price x conversion rate, labelled "${ESTIMATE_LABEL}". In-period movements use the nearest boundary rate.`,
-    "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
+    "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). A drop with a falling share rate (slashing) is a loss, not income. Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
     "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
     "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the cost lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
     "DeFi positions (Aave V3, allowlisted ERC-4626 vaults incl. MetaMorpho, Morpho Blue markets, Uniswap v3 liquidity) are read on-chain at both blocks. The receipt (aToken, vault share, market position, LP side) is the position: its underlying is not counted again, and it maps to the underlying only in the exposure groups.",
@@ -561,7 +561,8 @@ export function computeReport(input: ComputeInput): Report {
     } else if (dstIn) {
       booking = "scope_flow";
       const v = value ?? ZERO;
-      book.add(dst, dstQ, dstQ.isZero() ? ZERO : v.div(dstQ), g.ts);
+      // No price on either side: the cost of what came into scope is unknown.
+      book.add(dst, dstQ, dstQ.isZero() ? ZERO : v.div(dstQ), g.ts, value ? "acquired" : "unknown");
       scopeSwaps = scopeSwaps.add(v);
       rollOf(dst).wrapNet += dstRaw;
     }
@@ -1371,18 +1372,21 @@ export function computeReport(input: ComputeInput): Report {
         const dq = qty(k, chk.rebase);
         const dv = p1 ? dq.mul(p1) : ZERO;
         rebaseUsd = rebaseUsd.add(dv);
-        addIncome({ hash: "", ts: endTs }, "rebase", k, dq, p1 ? dv : null, eventId("", k, "rebase"));
+        // A falling share rate (slashing) shrinks the balance: a loss, never rewards income.
+        const fell = chk.rebase < BigInt(0);
+        if (!fell) addIncome({ hash: "", ts: endTs }, "rebase", k, dq, p1 ? dv : null, eventId("", k, "rebase"));
         if (dv.abs().gte(new D("0.01"))) {
           review.push({
             ts: endTs,
             hash: "",
             category: "INFLOW_CONTRACT",
-            categoryLabel: "Rebase",
-            reason:
-              chk.evidence === "shares_unchanged"
+            categoryLabel: fell ? "Rebase (balance decrease)" : "Rebase",
+            reason: fell
+              ? "The share rate fell: the balance shrank with it (for example slashing). This is a loss, not income."
+              : chk.evidence === "shares_unchanged"
                 ? "Share count unchanged and the share rate rose: the balance grew from protocol rewards, so it may be income."
                 : "The balance change matches the share rate change on the shares held: likely protocol rewards, so it may be income.",
-            question: REVIEW_QUESTION.rebase,
+            question: fell ? REVIEW_QUESTION.rebaseLoss : REVIEW_QUESTION.rebase,
             details: `${fmtQty(str(dq), { sign: true })} ${a.symbol} over the period`,
             usd: str(dv),
             eventIds: [eventId("", k, "rebase")],
@@ -1631,8 +1635,9 @@ export function computeReport(input: ComputeInput): Report {
       underlyingSymbol: st.underlyingSymbol,
       liability: isL,
       inScope: inScope(k),
-      opening: facts(o, rr?.opening, startTs, extra?.opening, !!rr?.failed.opening),
-      closing: facts(cl, rr?.closing, endTs, extra?.closing, !!rr?.failed.closing),
+      // A vault's quantity is its balanceOf: a failed rate read (a gap in conversion_rates) leaves it valued at its quote.
+      opening: facts(o, rr?.opening, startTs, extra?.opening, kind !== "vault" && !!rr?.failed.opening),
+      closing: facts(cl, rr?.closing, endTs, extra?.closing, kind !== "vault" && !!rr?.failed.closing),
       flowQty: str(qty(k, flow)),
       interestQty: str(qty(k, interestRaw)),
       interestUsd: isL ? (liabRow?.interestUsd ?? null) : str(incomeUsdOf.get(k) ?? ZERO),
@@ -1703,7 +1708,11 @@ export function computeReport(input: ComputeInput): Report {
     },
   );
   if (!rebaseUsd.isZero()) {
-    bridge.push({ key: "rebase", label: "Likely yield: rebasing balance change (review)", usd: str(rebaseUsd), kind: "delta", note: "Likely staking or lending yield." });
+    bridge.push(
+      rebaseUsd.lt(0)
+        ? { key: "rebase", label: "Rebasing balance decrease (review)", usd: str(rebaseUsd), kind: "delta", note: "A falling share rate, for example slashing." }
+        : { key: "rebase", label: "Likely yield: rebasing balance change (review)", usd: str(rebaseUsd), kind: "delta", note: "Likely staking or lending yield." },
+    );
   }
   if (!interestIncomeUsd.isZero()) {
     bridge.push({ key: "interestIncome", label: "Interest on supplied positions (review)", usd: str(interestIncomeUsd), kind: "delta", note: "Aave aToken and Morpho supply growth backed by share evidence, at market value when measured." });
@@ -1799,6 +1808,10 @@ export function computeReport(input: ComputeInput): Report {
     const unpriced = (qty: string | null, usd: string | null) => usd === null && !dec(qty).isZero();
     let openNa = rows.some((r) => unpriced(r.openingQty, r.openingUsd));
     let closeNa = rows.some((r) => unpriced(r.closingQty, r.closingUsd));
+    // A held position whose underlying quantity is unknown (failed rate read) makes the group's quantity n/a.
+    const qtyUnknown = (f: { qty: string; underlyingQty: string | null }) => f.underlyingQty === null && !dec(f.qty).isZero();
+    let openQtyNa = false;
+    let closeQtyNa = false;
     for (const p of positions) {
       const sym = coreSymbolOf.get(p.underlying);
       if (!p.inScope || !sym || !grp.symbols.includes(sym)) continue;
@@ -1807,16 +1820,18 @@ export function computeReport(input: ComputeInput): Report {
       cq = cq.add(dec(p.closing.underlyingQty).mul(sign));
       ou = ou.add(dec(p.opening.usd).mul(sign));
       cu = cu.add(dec(p.closing.usd).mul(sign));
-      openNa ||= unpriced(p.opening.underlyingQty, p.opening.usd);
-      closeNa ||= unpriced(p.closing.underlyingQty, p.closing.usd);
+      openNa ||= unpriced(p.opening.qty, p.opening.usd);
+      closeNa ||= unpriced(p.closing.qty, p.closing.usd);
+      openQtyNa ||= qtyUnknown(p.opening);
+      closeQtyNa ||= qtyUnknown(p.closing);
     }
     return {
       label: grp.label,
-      openingQty: str(oq),
+      openingQty: openQtyNa ? null : str(oq),
       openingUsd: openNa ? null : str(ou),
-      closingQty: str(cq),
+      closingQty: closeQtyNa ? null : str(cq),
       closingUsd: closeNa ? null : str(cu),
-      deltaQty: str(cq.sub(oq)),
+      deltaQty: openQtyNa || closeQtyNa ? null : str(cq.sub(oq)),
       deltaUsd: openNa || closeNa ? null : str(cu.sub(ou)),
     };
   });
@@ -1955,7 +1970,10 @@ export function computeReport(input: ComputeInput): Report {
     fxAvailable,
     closingLots,
     netValueUsd: nv1,
-    rateChangesUsd: staking.filter((r) => r.inScope && r.rateChangeUsd).reduce((acc, r) => acc.add(r.rateChangeUsd!), ZERO),
+    // n/a when a token still held has no rate change value (a failed rate read or a missing quote), never a partial sum.
+    rateChangesUsd: staking.some((r) => r.inScope && r.kind === "rate" && r.rateChangeUsd === null && !new D(r.closing.qty).isZero())
+      ? null
+      : staking.filter((r) => r.inScope && r.rateChangeUsd).reduce((acc, r) => acc.add(r.rateChangeUsd!), ZERO),
   });
   if (input.captureLots) input.captureLots.lots = book.snapshot();
 

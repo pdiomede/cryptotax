@@ -1,5 +1,8 @@
-import { type Dec, ZERO } from "@/lib/decimal";
+import { D, type Dec, ZERO } from "@/lib/decimal";
 import type { CostMethod, LotSource } from "@/lib/types";
+
+/** Far below 1 wei of any token: a remainder this small is decimal rounding (conversion ratios), not a holding. */
+const EPSILON = new D("1e-30");
 
 export type { CostMethod, LotSource };
 
@@ -97,7 +100,7 @@ export class LotBook {
     const slices: Lot[] = [];
     while (remaining.gt(0) && q.length > 0) {
       const lot = lifo ? q[q.length - 1] : q[0];
-      const take = lot.qty.lte(remaining) ? lot.qty : remaining;
+      const take = lot.qty.lte(remaining) || lot.qty.sub(remaining).lt(EPSILON) ? lot.qty : remaining;
       basis = basis.add(take.mul(lot.unitCost));
       basisEur = basisEur && lot.unitCostEur != null ? basisEur.add(take.mul(lot.unitCostEur)) : null;
       slices.push({ qty: take, unitCost: lot.unitCost, acquiredTs: lot.acquiredTs, source: lot.source, unitCostEur: lot.unitCostEur });
@@ -107,7 +110,7 @@ export class LotBook {
         else q.shift();
       } else lot.qty = lot.qty.sub(take);
     }
-    return { basis, basisEur, slices, shortfall: remaining.gt(0) ? remaining : ZERO };
+    return { basis, basisEur, slices, shortfall: remaining.gt(EPSILON) ? remaining : ZERO };
   }
 
   position(asset: string): { qty: Dec; basis: Dec } {

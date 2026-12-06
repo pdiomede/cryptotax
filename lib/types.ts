@@ -422,12 +422,13 @@ export interface BalanceRow {
 
 export interface ExposureRow {
   label: string;
-  openingQty: Num;
+  /** Null when a position in the group has no underlying quantity (failed rate read). */
+  openingQty: Num | null;
   /** Null when a holding in the group has no price (never a silent 0). */
   openingUsd: Num | null;
-  closingQty: Num;
+  closingQty: Num | null;
   closingUsd: Num | null;
-  deltaQty: Num;
+  deltaQty: Num | null;
   deltaUsd: Num | null;
 }
 

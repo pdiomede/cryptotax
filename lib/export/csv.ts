@@ -46,6 +46,9 @@ const legsText = (legs: { qty: string; symbol: string }[]) => legs.map((l) => `$
 const iso = (ts: number | null) => (ts === null ? "" : fmtDateIso(ts));
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 const neg = (v: string | null) => (v === null ? null : v === "0" ? "0" : v.startsWith("-") ? v.slice(1) : `-${v}`);
+/** Distinct valuation methods of a staking row at its two boundaries (an opening estimate can meet a closing quote). */
+const stakingMethods = (x: Report["staking"][number]) => [...new Set([x.opening.valuationMethod, x.closing.valuationMethod].filter((m): m is NonNullable<typeof m> => !!m))];
+
 /** Token contract address; empty for native ETH and for position keys (morpho:..., univ3:...). */
 const tokenAddress = (asset: string) => (/^0x[0-9a-f]{40}$/.test(asset) ? asset : "");
 
@@ -218,10 +221,11 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           x.closing.usd,
           minus(x.closing.qty, x.opening.qty),
           x.valueChangeUsd,
-          x.closing.valuationMethod === "conversion_estimate" ? ESTIMATE_LABEL : x.closing.valuationMethod ? PRICE_SOURCE : "",
+          stakingMethods(x).map((m) => (m === "conversion_estimate" ? ESTIMATE_LABEL : PRICE_SOURCE)).join(" | "),
           x.movementTypes.join(" | "),
-          x.closing.valuationMethod,
-          x.closing.conversionRate,
+          stakingMethods(x).join(" | "),
+          // Per token, so underlying_qty = closing_qty x conversion_rate (staking.csv has the stETH and eETH share rate).
+          x.kind === "shares" ? (x.closing.underlyingQty === null ? null : "1") : x.closing.conversionRate,
           x.closing.underlyingQty,
         ]),
       ]),

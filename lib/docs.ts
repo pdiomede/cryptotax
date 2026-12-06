@@ -121,7 +121,7 @@ export const DOCS: DocSection[] = [
       { p: "stETH, wstETH, rETH, eETH, weETH, sUSDS and sUSDe with their conversion rate read on-chain at both blocks. A failed read is a coverage gap (conversion rates), never a value." },
       {
         list: [
-          "Rebase: stETH and eETH balances that grow while the share count supports it, labeled with the evidence. The 1-2 wei that a stETH transfer loses to rounding is absorbed.",
+          "Rebase: stETH and eETH balances that grow while the share count supports it, labeled with the evidence. The 1-2 wei that a stETH transfer loses to rounding is absorbed. A drop with the share rate (slashing) is a loss, never income.",
           "Rate change: wstETH, rETH, weETH, sUSDS and sUSDe keep their quantity; the underlying per token rises.",
           "Conversions: stake, wrap, deposit and redeem transactions matched against the verified contracts. The cost basis is carried over, no swap result is posted, and an open question asks how your jurisdiction treats it.",
           "Valuation: the token's own market quote; if it is missing or unreliable, the underlying price times the rate, labeled Estimate from conversion rate.",
@@ -209,7 +209,7 @@ export const DOCS: DocSection[] = [
           "Ethereum mainnet only, one wallet at a time: transfers between your own wallets show as external flows.",
           "Tax summary: calendar years in UTC, no country rules and no tax amounts. Transfers to an exchange or your own wallets are not sales the app can see. Coins received from outside cost their value at receipt.",
           "Cost basis history: up to 20,000 rows per list; beyond it, opening balances use the start-date price. NFTs are not covered.",
-          "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow.",
+          "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow. A token minted to or burned from the wallet (0x0) is a contract flow, never a transfer between wallets.",
           "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report.",
         ],
       },

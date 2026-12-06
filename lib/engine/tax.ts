@@ -59,7 +59,8 @@ export interface TaxInput {
   fxAvailable: boolean;
   closingLots: ClosingLot[];
   netValueUsd: Dec;
-  rateChangesUsd: Dec;
+  /** Null when a rate change of a token held has no value. */
+  rateChangesUsd: Dec | null;
 }
 
 const yearOf = (ts: number) => new Date(ts * 1000).getUTCFullYear();
@@ -190,7 +191,7 @@ export function buildTaxSummary(t: TaxInput): TaxSummary {
     ...(t.disposals.some((d) => d.proceedsUsd === null) ? ["Some disposals have no price and are left out of the totals (see the disposals file)."] : []),
   ];
   const rc = new Acc();
-  rc.add(t.rateChangesUsd, eurOf(t.rateChangesUsd, t.endTs));
+  if (t.rateChangesUsd) rc.add(t.rateChangesUsd, eurOf(t.rateChangesUsd, t.endTs));
 
   return {
     method: t.method,
@@ -205,7 +206,7 @@ export function buildTaxSummary(t: TaxInput): TaxSummary {
       realizedPlusUnrealized: both.money(t.fxAvailable),
     },
     basisQuality,
-    rateChanges: rc.money(t.fxAvailable),
+    rateChanges: t.rateChangesUsd ? rc.money(t.fxAvailable) : { usd: null, eur: null },
     notes,
   };
 }

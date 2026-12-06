@@ -60,6 +60,7 @@ export const REVIEW_QUESTION = {
   stakingPrincipal: "Full withdrawal (32 ETH or more): returned principal plus any final rewards. Confirm the split.",
   SWAP: "Check the cost basis and prices of this swap before relying on its result.",
   rebase: "Likely yield from a rebasing token. Confirm whether it is income.",
+  rebaseLoss: "The balance fell with the share rate (for example slashing). Confirm how your jurisdiction treats the loss.",
   conversion: "Conversion between representations of the same underlying: confirm how your jurisdiction treats it",
   rateMissing: "The conversion rate could not be read, so this movement is not explained. Check the token's balance and rate at both blocks.",
   interest: "Interest on a supplied position, measured on-chain. Confirm whether it is income and when it is recognized.",

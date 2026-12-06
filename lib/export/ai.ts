@@ -179,7 +179,7 @@ const BALANCE_TOTALS: Fields<Report["balanceTotals"]> = {
 
 const EXPOSURE: Fields<ExposureRow> = {
   label: "Exposure group (for example ETH, BTC, USD stablecoins).",
-  openingQty: "Quantity at opening, in the group's unit.",
+  openingQty: "Quantity at opening, in the group's unit; null when a position's underlying quantity is unknown (failed rate read).",
   openingUsd: "Value at opening.",
   closingQty: "Quantity at cutoff.",
   closingUsd: "Value at cutoff.",
@@ -525,7 +525,7 @@ const TAX: Fields<TaxSummary> = {
   years: "One entry per calendar year in the period (see the tax year table).",
   cashOut: "If everything in scope were sold at cutoff prices (see the cash-out table).",
   basisQuality: "Disposed value by where its cost basis came from: {source, proceeds: Money, share (0 to 1)}.",
-  rateChanges: "Money: value accrued in wrapped tokens (wstETH, sUSDS...) without new units; accrued, not received.",
+  rateChanges: "Money: value accrued in wrapped tokens (wstETH, sUSDS...) without new units; accrued, not received. Null when a token held has no rate change value.",
   notes: "Notes for the consultant, including the disclaimer.",
 };
 

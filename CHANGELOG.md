@@ -112,3 +112,14 @@ All notable changes to this project are documented in this file. One version per
 - A token whose balance cannot be read no longer shows negative transfer-derived quantities.
 - A lot with no price when it entered has an unknown basis instead of a period or received lot at $0.
 - A swap with no price on either side posts no fake loss; its cost basis carries to what was received.
+- A falling stETH or eETH share rate (slashing) is a loss, no longer booked as rewards income or "likely yield".
+- An sUSDe cooldown, and any token minted to or burned from the wallet, is a contract flow instead of a transfer to a wallet.
+- Vault deposits and redeems are linked only against the vault itself: a router or wallet leg stays a swap.
+- A staking token whose balance read fails stays listed with a warning instead of being excluded, so its conversions stay linked.
+- A vault keeps its exposure line after a failed rate read: value counted, quantity n/a.
+- A lot converted into scope with no price has an unknown basis instead of a $0 acquired lot.
+- A vault with a failed rate read is valued at its quote in the positions table, as in the staking table.
+- The tax summary rate change shows n/a when a value is missing, never $0.
+- No sub-wei lots are left after conversions.
+- The stETH and eETH rate reads "per share" in the PDF; `balances.csv` gives the rate per token.
+- `balances.csv` names both valuation methods when the opening is an estimate and the closing a market quote.

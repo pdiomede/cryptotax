@@ -14,7 +14,7 @@ import { ReportPdf } from "@/lib/export/pdf";
 import { ESTIMATE_LABEL, REVIEW_QUESTION } from "@/lib/labels";
 import { coverageStatus } from "@/lib/status";
 import type { AssetInfo, CounterpartyType, EsNormalTx, EsTokenTx, RawWalletData, Report, Scope } from "@/lib/types";
-import { END_TS, EOA, START_TS, W, prices as basePrices } from "./fixtures";
+import { END_TS, EOA, POOL, START_TS, USDC, W, prices as basePrices } from "./fixtures";
 import { csvFacts, mismatches, pdfFacts } from "./helpers/exportFacts";
 import { parseCsv } from "./helpers/csv";
 import { pdfText } from "./helpers/pdfText";
@@ -43,8 +43,9 @@ function assets(): Map<string, AssetInfo> {
 /** Market quotes: ETH 2,000 then 2,500, stETH the same, USDS at 1. Others come from `extra` or are missing. */
 type Market = (asset: string, t: number) => PriceQuote | null;
 const market =
-  (extra: Market = () => null): Market =>
+  (extra: Market = () => null, drop: (asset: string, t: number) => boolean = () => false): Market =>
   (asset, t) => {
+    if (drop(asset, t)) return null;
     const x = extra(asset, t);
     if (x) return x;
     if (asset === USDS) return { price: new D(1), ts: t, confidence: 0.99 };
@@ -55,12 +56,12 @@ const market =
 const fact = (rate: string, shares: bigint | null = null) => ({ rate, shares });
 const ok = { opening: false, closing: false };
 
-function build(o: { raw?: RawWalletData; opening: Record<string, bigint>; closing: Record<string, bigint>; rates: Map<string, StakingRates>; scope?: Scope; extra?: Market }): Report {
+function build(o: { raw?: RawWalletData; opening: Record<string, bigint>; closing: Record<string, bigint>; rates: Map<string, StakingRates>; scope?: Scope; extra?: Market; drop?: (asset: string, t: number) => boolean }): Report {
   const a = assets();
   const n = normalize(W, o.raw ?? raw());
   const universe = new Set(a.keys());
   const groups = groupAndClassify(n, { wallet: W, universe, symbolOf: (k) => a.get(k)?.symbol ?? "?", counterpartyType: cp });
-  const quote = withConversionEstimates(market(o.extra), o.rates, { startTs: START_TS, endTs: END_TS });
+  const quote = withConversionEstimates(market(o.extra, o.drop), o.rates, { startTs: START_TS, endTs: END_TS });
   return computeReport({
     scope: o.scope ?? "all",
     meta: { version: "test", generatedAt: "", wallet: W, ensName: null, chain: "Ethereum mainnet", startDate: "2023-11-14", endDate: "2023-11-15", startTs: START_TS, endTs: END_TS, startBlock: 100, endBlock: 200 },
@@ -351,5 +352,124 @@ describe("conversion estimates", () => {
     expect(q(WSTETH, END_TS)!.price.toFixed()).toBe("3250"); // 1.3 x 2,500
     expect(q(WSTETH, END_TS)!.method).toBe("conversion_estimate");
     expect(q(ETH_KEY, END_TS)!.method).toBe("market_quote");
+  });
+});
+
+describe("bug hunt 2: rates, vaults and exports", () => {
+  const shares = e("0.8");
+  const K = (n: number) => BigInt(n) * E18;
+  const failedClose = { opening: false, closing: true };
+  const susdsAt = (price: string): Market => (a, t) => (a === SUSDS ? { price: new D(price), ts: t, confidence: 0.99 } : null);
+
+  it("books a falling stETH share rate (slashing) as a balance decrease, never as rewards or likely yield", () => {
+    const r = build({ opening: { [STETH]: E18 }, closing: { [STETH]: e("0.96") }, rates: new Map([[STETH, { opening: fact("1.25", shares), closing: fact("1.2", shares), failed: ok }]]) });
+    expect(r.staking.find((x) => x.asset === STETH)!.rebaseQty).toBe("-0.04");
+    expect(r.summary.reconciled).toBe(true);
+    expect(r.income.filter((x) => x.kind === "rebase")).toEqual([]);
+    const line = r.bridge.find((b) => b.key === "rebase")!;
+    expect(line.usd).toBe("-100");
+    expect(line.label).not.toContain("yield");
+    const item = r.review.find((x) => x.categoryLabel.startsWith("Rebase"))!;
+    expect(item.reason).toContain("fell");
+    expect(item.reason).not.toMatch(/rose|grew/);
+    expect(item.question).not.toBe(REVIEW_QUESTION.rebase);
+    expect(r.coverage.find((c) => c.key === "reconciliation")!.messages).toEqual([]);
+  });
+
+  it("values a vault at its market quote in the positions table when only its rate read failed, as in the staking table", () => {
+    const r = build({ opening: { [SUSDS]: K(1000) }, closing: { [SUSDS]: K(1000) }, rates: new Map([[SUSDS, { opening: fact("1.1"), closing: null, failed: failedClose }]]), extra: susdsAt("1.12") });
+    expect(r.staking.find((x) => x.asset === SUSDS)!.closing.usd).toBe("1120");
+    expect(r.positions.find((x) => x.asset === SUSDS)!.closing).toMatchObject({ usd: "1120", status: "held", underlyingQty: null });
+    expect(r.coverage.find((c) => c.key === "conversion_rates")!.status).toBe("partial");
+  });
+
+  it("keeps a vault in its exposure line after a failed rate read: value counted, quantity n/a", () => {
+    const rates = new Map([[SUSDS, { opening: fact("1.1"), closing: null, failed: failedClose }]]);
+    const held = { [SUSDS]: K(1000), [USDS]: K(500) };
+    const r = build({ opening: held, closing: held, rates, extra: susdsAt("1.12") });
+    const usd = r.exposures.find((x) => x.label.startsWith("USD stablecoins"))!;
+    expect(usd).toMatchObject({ openingQty: "1600", closingQty: null, closingUsd: "1620", deltaQty: null });
+    expect(r.exposures.reduce((a, x) => a.add(x.closingUsd ?? 0), new D(0)).toString()).toBe(new D(r.summary.closingUsd).toString());
+    // No market quote and no rate: the value is n/a, never the USDS alone.
+    const noQuote = build({ opening: held, closing: held, rates });
+    expect(noQuote.exposures.find((x) => x.label.startsWith("USD stablecoins"))!.closingUsd).toBeNull();
+  });
+
+  it("shows the tax summary's rate changes as n/a when a rate change has no value, never $0", () => {
+    const wst: Market = (a, t) => (a === WSTETH ? { price: new D(t >= END_TS ? 3000 : 2400), ts: t, confidence: 0.99 } : null);
+    const r = build({ opening: { [WSTETH]: K(2) }, closing: { [WSTETH]: K(2) }, rates: new Map([[WSTETH, { opening: fact("1.2"), closing: null, failed: failedClose }]]), extra: wst });
+    expect(r.staking.find((x) => x.asset === WSTETH)!.rateChangeUsd).toBeNull();
+    expect(r.tax.rateChanges.usd).toBeNull();
+  });
+
+  it("labels the stETH rate per share in the PDF, and balances.csv keeps underlying_qty = qty x conversion_rate", async () => {
+    const r = build({ opening: { [STETH]: E18 }, closing: { [STETH]: e("1.01") }, rates: new Map([[STETH, { opening: fact("1.25", shares), closing: fact("1.2625", shares), failed: ok }]]) });
+    const bal = bundle(r).csv("balances").find((x) => x.asset === "stETH")!;
+    expect(new D(bal.closing_qty).mul(bal.conversion_rate).toString()).toBe(new D(bal.underlying_qty).toString());
+    expect(flat(pdfText(await renderToBuffer(<ReportPdf r={r} />)))).toContain("ETH per share");
+  });
+
+  it("names both valuation methods in balances.csv when the opening is an estimate and the closing a market quote", () => {
+    const late: Market = (a, t) => (a === SUSDS && t >= END_TS ? { price: new D("1.12"), ts: t, confidence: 0.99 } : null);
+    const r = build({ opening: { [SUSDS]: K(1000) }, closing: { [SUSDS]: K(1000) }, rates: new Map([[SUSDS, { opening: fact("1.1"), closing: fact("1.12"), failed: ok }]]), extra: late });
+    const bal = bundle(r).csv("balances").find((x) => x.asset === "sUSDS")!;
+    expect(bal.opening_usd).toBe("1100");
+    expect(bal.valuation_method).toBe("conversion_estimate | market_quote");
+    expect(bal.price_source).toBe(`${ESTIMATE_LABEL} | DefiLlama`);
+  });
+
+  it("links a vault deposit only against the vault: a deposit through a router stays a swap", () => {
+    const ROUTER = "0x9999999999999999999999999999999999999999";
+    const rates = new Map([[SUSDS, { opening: fact("1.1"), closing: fact("1.1"), failed: ok }]]);
+    const deposit = (hash: string, to: string) => build({ raw: raw([tok(110, hash, USDS, W, to, K(110), "USDS"), tok(110, hash, SUSDS, ZERO_ADDRESS, W, K(100), "sUSDS")]), opening: { [USDS]: K(110) }, closing: { [SUSDS]: K(100) }, rates });
+    const viaRouter = deposit("0xrouter", ROUTER);
+    expect(viaRouter.conversions).toHaveLength(0);
+    expect(viaRouter.swaps).toHaveLength(1);
+    // USDS sent to a wallet while sUSDS arrives is not a deposit either.
+    expect(deposit("0xeoa", EOA).conversions).toHaveLength(0);
+    // The deposit to the sUSDS contract itself is still linked.
+    expect(deposit("0xdirect", SUSDS).conversions).toHaveLength(1);
+  });
+
+  it("leaves no sub-wei lots after a wrap and a full unwrap", () => {
+    const opening = BigInt("1234567890123456789");
+    const got = BigInt("333333333333333333");
+    const all = opening + got;
+    const wst = BigInt("1311111111111111111");
+    const r = build({
+      raw: raw([
+        tok(105, "0xin", STETH, EOA, W, got, "stETH"),
+        tok(110, "0xwrap", STETH, W, WSTETH, all, "stETH"),
+        tok(110, "0xwrap", WSTETH, ZERO_ADDRESS, W, wst, "wstETH"),
+        tok(120, "0xunwrap", WSTETH, W, ZERO_ADDRESS, wst, "wstETH"),
+        tok(120, "0xunwrap", STETH, WSTETH, W, all + BigInt(1), "stETH"),
+        tok(130, "0xsell", STETH, W, POOL, all + BigInt(1), "stETH"),
+        { ...tok(130, "0xsell", USDC, POOL, W, BigInt(3000) * BigInt(1_000_000), "USDC"), tokenDecimal: "6" },
+      ]),
+      opening: { [STETH]: opening },
+      closing: { [USDC]: BigInt(3000) * BigInt(1_000_000) },
+      rates: new Map([
+        [STETH, { opening: fact("1.25", shares), closing: fact("1.25", BigInt(0)), failed: ok }],
+        [WSTETH, { opening: fact("1.2"), closing: fact("1.2"), failed: ok }],
+      ]),
+    });
+    expect(r.conversions).toHaveLength(2);
+    const dust = r.lots.filter((l) => l.boundary === "closing" && (l.asset === STETH || l.asset === WSTETH));
+    expect(dust).toEqual([]);
+    expect(r.lots.some((l) => l.source === "unknown")).toBe(false);
+  });
+
+  it("gives a lot converted into scope with no price an unknown basis, never an acquired lot at $0", () => {
+    const r = build({
+      scope: "core",
+      raw: raw([tok(110, "0xredeem", SUSDS, W, ZERO_ADDRESS, K(100), "sUSDS"), tok(110, "0xredeem", USDS, SUSDS, W, K(110), "USDS")]),
+      opening: { [SUSDS]: K(100) },
+      closing: { [USDS]: K(110) },
+      rates: new Map([[SUSDS, { opening: fact("1.1"), closing: fact("1.1"), failed: ok }]]),
+      drop: (a, t) => a === USDS && t === Number(ts(110)),
+    });
+    expect(r.conversions).toHaveLength(1);
+    const lots = r.lots.filter((l) => l.asset === USDS && l.boundary === "closing");
+    expect(lots.map((l) => l.source)).toEqual(["unknown"]);
   });
 });

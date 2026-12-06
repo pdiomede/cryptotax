@@ -18,7 +18,7 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 - **Swaps** with venue, cost basis and a result labeled by basis. Intent swaps too: CoW Swap (including ETH orders filled later), UniswapX and 1inch Fusion.
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
 - **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
-- **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence, rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.
+- **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence (a drop with the share rate, such as slashing, is a loss, not income), rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.
 - **DeFi positions**: Aave V3 supply and borrow, ERC-4626 vaults (incl. MetaMorpho and Morpho Vault V2), Morpho Blue markets and Uniswap v3 liquidity, read at both blocks. The receipt is the position (never counted twice), interest and fees need evidence, debt is a liability, and the headline is the net value.
 - **Exports**: a JSON snapshot, CSV per table or a ZIP bundle with a manifest, and a PDF. All carry the same report ID.
 
@@ -59,7 +59,7 @@ CSV bundle (schema v7), one grain per file. USD is kept at full precision; signe
 | File | One row per |
 |---|---|
 | `summary.csv` | headline figure or status |
-| `balances.csv`, `exposures.csv`, `rollforward.csv` | asset, exposure group, asset |
+| `balances.csv`, `exposures.csv`, `rollforward.csv` | asset (`conversion_rate` per token; the stETH and eETH share rate is in `staking.csv`), exposure group, asset |
 | `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas, rebase or rate>`), `movement_type`, valuation method, price source and time, basis source, classification status, exclusion reason |
 | `staking.csv`, `conversions.csv` | staking or savings token (facts at both blocks), linked conversion (both event ids) |
 | `positions.csv`, `liabilities.csv` | DeFi position per block (opening, closing), liability (borrowed, repaid, interest, price effect) |
@@ -100,7 +100,7 @@ The app saves API responses for past data in `.cache/` (project folder, git-igno
 
 1. Dates are UTC: start at 00:00:00, end at 23:59:59. Each maps to the last block before it.
 2. Balances at both blocks come from the archive node, with the conversion rate of staking and savings tokens; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama, per contract, so a stablecoin depeg shows up. With all priced tokens, tokens are discovered from the full transfer history; an incomplete history is shown as a coverage gap.
-3. Each transaction is classified from the wallet's net change per asset: swap, wrap, conversion, transfer, contract flow, staking withdrawal, failed.
+3. Each transaction is classified from the wallet's net change per asset: swap, wrap, conversion, transfer, contract flow, staking withdrawal, failed. A token minted to or burned from the wallet (0x0) is a contract flow, never a transfer between wallets.
 4. Cost basis: the engine replays the wallet from its first transaction to the day before the start, so opening lots keep their real cost and date; a quantity the history cannot explain uses the start-date price. Then FIFO, LIFO or average cost. Wrapping ETH into WETH and linked conversions (for example stETH to wstETH) are not disposals: the lots carry over.
 5. EUR amounts use the ECB reference rate of each day (the previous fixing on weekends); each lot keeps its EUR cost from its purchase day.
 6. Staking and savings tokens use their market quote; if it is missing or unreliable, the underlying price times the rate, labeled "Estimate from conversion rate".

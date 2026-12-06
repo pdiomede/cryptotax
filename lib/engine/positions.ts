@@ -538,6 +538,9 @@ export function matchLinks(legs: Leg[], liabilityLegs: Leg[], registry: Registry
       if (p.counterparty !== ZERO_ADDRESS) return null;
       const a = pick(s, p.delta > ZERO ? -1 : 1);
       if (!a) return null;
+      // The underlying goes to or comes from the vault itself (or is minted or burned): a router or a wallet is not a deposit.
+      const under = legs.find((l) => l.asset === a && !positionLegs.includes(l));
+      if (!under || (under.counterparty !== ZERO_ADDRESS && !s.convertVia.includes(under.counterparty))) return null;
       const amount = rem.get(a)!;
       take(a, amount);
       const q = p.delta < ZERO ? -p.delta : p.delta;
