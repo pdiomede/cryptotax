@@ -1,0 +1,891 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { CORE_LABEL } from "@/lib/config/tokens";
+import { downloadCsv, downloadSnapshot, downloadZip, type TableId } from "@/lib/export/csv";
+import { etherscanAddress, etherscanBlock, fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
+import { EXTERNAL_CATEGORIES, PERIOD_CHANGE_LABEL } from "@/lib/labels";
+import { classificationStatus, coverageStatus, dataNotes, openQuestions, quantityStatus, statusLine } from "@/lib/status";
+import type { Report } from "@/lib/types";
+import { useScrollSpy } from "@/lib/useScrollSpy";
+import { AddrLink, AssetLabel, Badge, Button, Empty, Flags, Qty, Section, TableWrap, TxLink, Usd, minus, usePaged } from "./ui";
+import { ValueBridge } from "./ValueBridge";
+
+const NAV = [
+  ["questions", "Open questions"],
+  ["balances", "Balances"],
+  ["rollforward", "Roll-forward"],
+  ["bridge", "Value bridge"],
+  ["swaps", "Swaps"],
+  ["flows", "External flows"],
+  ["gas", "Gas"],
+  ["tokens", "Other tokens"],
+  ["ledger", "Ledger"],
+  ["method", "Method"],
+] as const;
+
+const NAV_IDS = NAV.map(([id]) => id);
+
+/** Sticky menu bar for the report sections; the section being read is highlighted. */
+function SectionMenu() {
+  const { active, lock } = useScrollSpy(NAV_IDS, 100);
+  const navRef = useRef<HTMLElement>(null);
+
+  // On narrow screens the bar scrolls sideways: keep the active item in view
+  // by moving the bar itself, never the page.
+  useEffect(() => {
+    const nav = navRef.current;
+    const link = nav?.querySelector<HTMLElement>(`[data-section="${active}"]`);
+    if (!nav || !link) return;
+    const left = link.offsetLeft - nav.clientWidth / 2 + link.offsetWidth / 2;
+    if (link.offsetLeft < nav.scrollLeft || link.offsetLeft + link.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollTo({ left, behavior: "smooth" });
+    }
+  }, [active]);
+
+  return (
+    <nav ref={navRef} aria-label="Report sections" className="menubar sticky top-0 z-20 -mx-1 overflow-x-auto px-1.5 py-1.5">
+      <div className="flex gap-1 text-xs whitespace-nowrap">
+        {NAV.map(([id, label]) => (
+          <a
+            key={id}
+            href={`#${id}`}
+            data-section={id}
+            aria-current={active === id ? "location" : undefined}
+            onClick={() => lock(id)}
+            className="menubar-link"
+          >
+            {label}
+          </a>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+export function ReportView({ report }: { report: Report }) {
+  const [busy, setBusy] = useState<"zip" | "pdf" | null>(null);
+  const csv = (id: TableId, label = "CSV", tip = "Download this table as CSV") => (
+    <Button onClick={() => downloadCsv(report, id)} tip={tip}>
+      {label}
+    </Button>
+  );
+
+  const exportPdf = async () => {
+    setBusy("pdf");
+    try {
+      const { downloadPdf } = await import("@/lib/export/pdf");
+      await downloadPdf(report);
+    } catch (err) {
+      alert(`PDF export failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const exportZip = async () => {
+    setBusy("zip");
+    try {
+      await downloadZip(report);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <Header report={report} onPdf={exportPdf} onZip={exportZip} busy={busy} />
+      <Statuses report={report} />
+      {dataNotes(report).length > 0 && <Warnings warnings={dataNotes(report)} />}
+      <Kpis report={report} />
+
+      <SectionMenu />
+
+      <OpenQuestions report={report} csv={csv("review_items")} />
+      <Balances report={report} csv={csv("balances")} csvExposures={csv("exposures", "Exposures CSV", "Download the exposure lines as CSV")} />
+      <RollForward report={report} csv={csv("rollforward")} />
+      <Section
+        id="bridge"
+        title="Value bridge (USD)"
+        subtitle="How the USD value moved from start to end. External flows are separated first, so the period value change excludes money that simply came in or went out."
+        actions={csv("value_bridge")}
+      >
+        <ValueBridge lines={report.bridge} />
+      </Section>
+      <Swaps report={report} csv={csv("swaps")} />
+      <Flows report={report} csv={csv("transfers")} />
+      <Gas report={report} csv={csv("gas")} csvFees={csv("fees", "Fees CSV", "One row per transaction: receipt status, gas used, effective gas price")} csvFailed={csv("failed_txs", "Failed CSV", "Download the failed transactions as CSV")} />
+      <Tokens report={report} csv={csv("other_tokens")} csvUnpriced={csv("unpriced_tokens", "Unpriced CSV", "Download the excluded unpriced tokens as CSV")} />
+      <Ledger report={report} csv={csv("ledger")} />
+      <Method report={report} />
+      <EndSpacer />
+    </div>
+  );
+}
+
+/**
+ * Method is short and last, so without extra room the page runs out of scroll
+ * before its title reaches the menu bar. This adds just enough space for it.
+ */
+function EndSpacer() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const fit = () => {
+      const spacer = ref.current;
+      const method = document.getElementById("method");
+      if (!spacer || !method) return;
+      const offset = parseFloat(getComputedStyle(method).scrollMarginTop) || 0;
+      const root = document.documentElement;
+      const methodTop = method.getBoundingClientRect().top + window.scrollY;
+      // Everything from the Method title to the end of the page, not counting the spacer itself.
+      const tail = root.scrollHeight - methodTop - spacer.offsetHeight;
+      spacer.style.height = `${Math.max(0, window.innerHeight - offset - tail)}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+  return <div ref={ref} aria-hidden="true" className="-mt-5" />;
+}
+
+function BlockLink({ n, hash }: { n: number; hash: string | null }) {
+  return (
+    <>
+      <a href={etherscanBlock(n)} target="_blank" rel="noopener noreferrer" className="num">
+        {n.toLocaleString("en-US")}
+      </a>
+      {hash && <span className="font-mono text-[11px]"> ({shortAddr(hash)})</span>}
+    </>
+  );
+}
+
+function Header({ report, onPdf, onZip, busy }: { report: Report; onPdf: () => void; onZip: () => void; busy: string | null }) {
+  const m = report.meta;
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
+      <div className="min-w-0">
+        <div className="text-xs text-ink-2">Report for</div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-2">
+          <a href={etherscanAddress(m.wallet)} target="_blank" rel="noopener noreferrer" className="font-mono text-sm break-all">
+            {m.wallet}
+          </a>
+          {m.ensName && <Badge tone="accent">{m.ensName}</Badge>}
+          <Badge>{m.scope === "core" ? `Scope: ${CORE_LABEL.toLowerCase()}` : "Scope: all priced tokens"}</Badge>
+          {m.partial && <Badge tone="warn">Partial period, data to {fmtDate(m.endTs)} UTC</Badge>}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-2">
+          <span>
+            Period <span className="text-ink">{m.startDate}</span> to <span className="text-ink">{m.endDate}</span> (UTC)
+          </span>
+          <span>
+            Effective cutoff <span className="num text-ink">{fmtDate(m.endTs)}</span> UTC
+          </span>
+          <span>
+            Blocks <BlockLink n={m.startBlock} hash={m.startBlockHash} /> to <BlockLink n={m.endBlock} hash={m.endBlockHash} />
+          </span>
+          <span>{m.chain}</span>
+          <span>{m.currency}</span>
+        </div>
+        <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-2">
+          <span>
+            Report ID <span className="font-mono text-ink">{m.reportId}</span>
+          </span>
+          <span>Generated {fmtDate(Date.parse(m.generatedAt) / 1000)} UTC</span>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => downloadSnapshot(report)} disabled={!!busy} tip="The JSON snapshot: the PDF and every CSV can be rebuilt from it">
+          Download snapshot (JSON)
+        </Button>
+        <Button onClick={onZip} disabled={!!busy}>
+          {busy === "zip" ? "Preparing..." : "Export CSV (ZIP)"}
+        </Button>
+        <Button variant="primary" onClick={onPdf} disabled={!!busy}>
+          {busy === "pdf" ? "Building PDF..." : "Export PDF"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Page-one statuses: quantities, classification and data coverage, each on its own. */
+function Statuses({ report }: { report: Report }) {
+  const s = report.summary;
+  const cov = coverageStatus(report);
+  const tiles: { label: string; value: string; sub: string; ok: boolean }[] = [
+    { label: "Quantities", value: quantityStatus(report), sub: s.reconciled ? "Opening + flows = on-chain closing for every tracked asset" : "See roll-forward and data notes", ok: s.reconciled },
+    { label: "Classification", value: classificationStatus(report), sub: s.reviewCount === 0 ? "Every movement has a confirmed category" : "Answer the open questions below", ok: s.reviewCount === 0 },
+    { label: "Data coverage", value: cov.level, sub: cov.gaps.length === 0 ? "Every data check is complete" : cov.gaps.map((g) => `${g.label}: ${g.status}`).join("; "), ok: cov.level === "Complete" },
+  ];
+  return (
+    <section aria-label="Report status" className="flex flex-col gap-2">
+      <p className="text-sm font-semibold">{statusLine(report)}</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {tiles.map((t) => (
+          <div key={t.label} className={`rounded-xl border bg-surface px-4 py-3 ${t.ok ? "border-line" : "border-[var(--warn-border)]"}`}>
+            <div className="text-xs text-ink-2">{t.label}</div>
+            <div className="mt-1">
+              <Badge tone={t.ok ? "ok" : "warn"}>{t.value}</Badge>
+            </div>
+            <div className="mt-1 text-[11px] leading-snug text-ink-2">{t.sub}</div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Warnings({ warnings }: { warnings: string[] }) {
+  return (
+    <div className="rounded-xl border border-[var(--warn-border)] bg-[var(--warn-bg)] px-4 py-3 text-[13px] text-[var(--warn-text)] sm:px-5">
+      <div className="font-semibold">Data notes ({warnings.length})</div>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        {warnings.map((w) => (
+          <li key={w}>{w}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Kpi({
+  label,
+  value,
+  sub,
+  tone,
+  flow,
+}: {
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone?: "pos" | "neg";
+  /** Label in the external flow color. */
+  flow?: boolean;
+}) {
+  return (
+    <div className="rounded-xl border border-line bg-surface px-4 py-3">
+      <div className={`text-xs ${flow ? "font-medium text-flow" : "text-ink-2"}`}>{label}</div>
+      <div className={`num mt-1 text-xl font-semibold ${tone ?? ""}`}>{value}</div>
+      {sub && <div className="mt-1 text-[11px] leading-snug text-ink-2">{sub}</div>}
+    </div>
+  );
+}
+
+function Kpis({ report }: { report: Report }) {
+  const s = report.summary;
+  const result = toNum(s.periodChangeUsd);
+  const inflowParts = [
+    ["transfers", s.transfersInUsd],
+    ["likely staking rewards", s.stakingRewardsUsd],
+    ["returned principal", s.stakingPrincipalUsd],
+    ["unresolved", s.unresolvedInflowsUsd],
+    ["likely yield (rebase)", s.rebaseUsd],
+  ].filter(([, v]) => toNum(v) !== 0);
+  return (
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <Kpi label="Opening value" value={fmtUsd(s.openingUsd)} sub={`at ${report.meta.startDate} prices`} />
+      <Kpi label="Closing value" value={fmtUsd(s.closingUsd)} sub={`change ${minus(fmtUsd(s.changeUsd, { sign: true }))}`} />
+      <Kpi
+        label="Net external flows"
+        flow
+        value={minus(fmtUsd(s.netExternalUsd, { sign: true }))}
+        sub={`in ${fmtUsd(s.inflowsUsd)}, out ${fmtUsd(s.outflowsUsd)}${toNum(s.scopeSwapsUsd) !== 0 ? `, swaps with other tokens ${minus(fmtUsd(s.scopeSwapsUsd, { sign: true }))}` : ""}`}
+      />
+      <Kpi
+        label={PERIOD_CHANGE_LABEL}
+        value={minus(fmtUsd(s.periodChangeUsd, { sign: true }))}
+        tone={result === 0 ? undefined : result > 0 ? "pos" : "neg"}
+        sub={`swap results ${minus(fmtUsd(s.realizedUsd, { sign: true }))}, unrealized ${minus(fmtUsd(s.unrealizedUsd, { sign: true }))}`}
+      />
+      <Kpi label="Swaps" value={s.swapCount.toLocaleString("en-US")} sub={`volume ${fmtUsd(s.swapVolumeUsd)}`} />
+      <Kpi label="Gas fees" value={fmtUsd(s.gasUsd)} sub={`${fmtQty(s.gasEth)} ETH`} />
+      <Kpi label="Transactions and events" value={s.txCount.toLocaleString("en-US")} sub={`${s.reviewCount} open ${s.reviewCount === 1 ? "question" : "questions"}`} />
+      <Kpi
+        label="Inflows by evidence"
+        flow
+        value={fmtUsd(s.inflowsUsd)}
+        sub={inflowParts.length === 0 ? "no inflows" : inflowParts.map(([k, v]) => `${k} ${fmtUsd(v)}`).join(", ")}
+      />
+    </div>
+  );
+}
+
+function Balances({ report, csv, csvExposures }: { report: Report; csv: React.ReactNode; csvExposures: React.ReactNode }) {
+  const t = report.balanceTotals;
+  const [showInactive, setShowInactive] = useState(false);
+  const inactive = report.balances.filter((b) => !b.active).length;
+  const rows = showInactive ? report.balances : report.balances.filter((b) => b.active);
+  return (
+    <Section
+      id="balances"
+      title="Balance breakdown"
+      subtitle="Exact on-chain balances at the last block before each boundary, valued at that time. Assets with no balance and no activity are hidden unless you show them."
+      actions={
+        <>
+          {inactive > 0 && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+              <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+              Show inactive assets ({inactive})
+            </label>
+          )}
+          {csv}
+          {csvExposures}
+        </>
+      }
+    >
+      <TableWrap>
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Asset</th>
+              <th className="r">Start qty</th>
+              <th className="r">Start price</th>
+              <th className="r">Start value</th>
+              <th className="r">End qty</th>
+              <th className="r">End price</th>
+              <th className="r">End value</th>
+              <th className="r">Change qty</th>
+              <th className="r">Change value</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((b) => (
+              <tr key={b.asset} className={b.active ? "" : "opacity-60"}>
+                <td className="font-medium"><AssetLabel asset={b.asset} symbol={b.symbol} /></td>
+                <td className="r"><Qty v={b.openingQty} muted /></td>
+                <td className="r"><span className="num text-ink-2">{b.openingPrice ? fmtUsd(b.openingPrice) : "n/a"}</span></td>
+                <td className="r"><Usd v={b.openingUsd} /></td>
+                <td className="r"><Qty v={b.closingQty} muted /></td>
+                <td className="r"><span className="num text-ink-2">{b.closingPrice ? fmtUsd(b.closingPrice) : "n/a"}</span></td>
+                <td className="r"><Usd v={b.closingUsd} /></td>
+                <td className="r"><Qty v={b.deltaQty} sign muted /></td>
+                <td className="r"><Usd v={b.deltaUsd} sign /></td>
+              </tr>
+            ))}
+            <tr className="total">
+              <td>Total</td>
+              <td colSpan={2} />
+              <td className="r"><Usd v={t.openingUsd} /></td>
+              <td colSpan={2} />
+              <td className="r"><Usd v={t.closingUsd} /></td>
+              <td />
+              <td className="r"><Usd v={t.deltaUsd} sign /></td>
+            </tr>
+          </tbody>
+        </table>
+      </TableWrap>
+      <div className="border-t border-line">
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Exposure</th>
+                <th className="r">Start qty</th>
+                <th className="r">Start value</th>
+                <th className="r">End qty</th>
+                <th className="r">End value</th>
+                <th className="r">Change qty</th>
+                <th className="r">Change value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.exposures.map((e) => (
+                <tr key={e.label}>
+                  <td>{e.label}</td>
+                  <td className="r"><Qty v={e.openingQty} muted /></td>
+                  <td className="r"><Usd v={e.openingUsd} /></td>
+                  <td className="r"><Qty v={e.closingQty} muted /></td>
+                  <td className="r"><Usd v={e.closingUsd} /></td>
+                  <td className="r"><Qty v={e.deltaQty} sign muted /></td>
+                  <td className="r"><Usd v={e.deltaUsd} sign /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      </div>
+    </Section>
+  );
+}
+
+function RollForward({ report, csv }: { report: Report; csv: React.ReactNode }) {
+  const showRebase = report.rollforward.some((r) => toNum(r.rebase) !== 0);
+  return (
+    <Section
+      id="rollforward"
+      title="Balance roll-forward (quantities)"
+      subtitle="Opening + every classified flow = computed closing, checked against the on-chain closing balance. A non-zero difference means a flow was not captured."
+      actions={csv}
+    >
+      <TableWrap>
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Asset</th>
+              <th className="r">Opening</th>
+              <th className="r flow">Transfers in</th>
+              <th className="r flow">Transfers out</th>
+              <th className="r flow">Contract in</th>
+              <th className="r flow">Contract out</th>
+              <th className="r">Swap buys</th>
+              <th className="r">Swap sells</th>
+              <th className="r">Wrap/unwrap</th>
+              <th className="r">Gas</th>
+              {showRebase && <th className="r">Rebase</th>}
+              <th className="r">Computed closing</th>
+              <th className="r">On-chain closing</th>
+              <th className="r">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.rollforward.map((r) => {
+              const ok = toNum(r.difference) === 0;
+              return (
+                <tr key={r.asset}>
+                  <td className="font-medium">
+                    <AssetLabel asset={r.asset} symbol={r.symbol} />
+                    {!r.core && <span className="ml-1.5 text-[11px] text-ink-2">other</span>}
+                  </td>
+                  <td className="r"><Qty v={r.opening} muted /></td>
+                  <td className="r"><Qty v={r.transfersIn} sign muted /></td>
+                  <td className="r"><Qty v={r.transfersOut} sign muted /></td>
+                  <td className="r"><Qty v={r.contractIn} sign muted /></td>
+                  <td className="r"><Qty v={r.contractOut} sign muted /></td>
+                  <td className="r"><Qty v={r.swapIn} sign muted /></td>
+                  <td className="r"><Qty v={r.swapOut} sign muted /></td>
+                  <td className="r"><Qty v={r.wrapNet} sign muted /></td>
+                  <td className="r"><Qty v={r.gas} sign muted /></td>
+                  {showRebase && <td className="r"><Qty v={r.rebase} sign muted /></td>}
+                  <td className="r font-medium"><Qty v={r.computedClosing} /></td>
+                  <td className="r font-medium"><Qty v={r.onchainClosing} /></td>
+                  <td className="r">
+                    {ok ? (
+                      <Badge tone="ok">0</Badge>
+                    ) : (
+                      <>
+                        <Badge tone="warn">{minus(fmtQty(r.difference, { sign: true }))}</Badge>
+                        <div className="mt-0.5 text-[11px] whitespace-nowrap text-ink-2">{minus(fmtUsd(r.differenceUsd))} at end price</div>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableWrap>
+    </Section>
+  );
+}
+
+function Swaps({ report, csv }: { report: Report; csv: React.ReactNode }) {
+  const { visible, more } = usePaged(report.swaps);
+  return (
+    <Section
+      id="swaps"
+      title={`Swaps (${report.swaps.length})`}
+      subtitle="Trades: the wallet gave one or more priced assets and received others in the same transaction. Swap result = value received minus the FIFO cost of what was sold; period basis means the opening balance at the start-date price."
+      actions={csv}
+    >
+      {report.swaps.length === 0 ? (
+        <Empty>No swaps in this period.</Empty>
+      ) : (
+        <>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Tx</th>
+                  <th>Venue</th>
+                  <th>Sold</th>
+                  <th>Bought</th>
+                  <th className="r">Value</th>
+                  <th>Effective price</th>
+                  <th className="r">Cost basis</th>
+                  <th>Swap result</th>
+                  <th className="r">Gas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((s) => (
+                  <tr key={s.hash}>
+                    <td className="num text-ink-2">{fmtDate(s.ts)}</td>
+                    <td><TxLink hash={s.hash} /></td>
+                    <td className="text-xs">{s.venue}</td>
+                    <td>
+                      {s.sold.map((l) => (
+                        <div key={l.asset} className="num flex items-center gap-1.5"><Qty v={`-${l.qty}`} color /> <AssetLabel asset={l.asset} symbol={l.symbol} /></div>
+                      ))}
+                    </td>
+                    <td>
+                      {s.bought.map((l) => (
+                        <div key={l.asset} className="num flex items-center gap-1.5"><Qty v={l.qty} color /> <AssetLabel asset={l.asset} symbol={l.symbol} /></div>
+                      ))}
+                      <Flags flags={s.flags} />
+                    </td>
+                    <td className="r"><Usd v={s.valueUsd} /></td>
+                    <td className="num text-xs text-ink-2">{s.priceText}</td>
+                    <td className="r">{s.costBasisUsd ? <Usd v={s.costBasisUsd} /> : <span className="text-ink-2">-</span>}</td>
+                    <td>
+                      {s.realizedUsd ? (
+                        <>
+                          <div className="text-xs whitespace-nowrap">
+                            <span className="text-ink-2">{s.resultLabel}:</span> <Usd v={s.realizedUsd} sign />
+                          </div>
+                          {s.basisNotes.map((n) => (
+                            <div key={n} className="text-[11px] leading-snug text-ink-2">{n}</div>
+                          ))}
+                        </>
+                      ) : (
+                        <span className="text-ink-2">-</span>
+                      )}
+                    </td>
+                    <td className="r"><Usd v={s.gasUsd} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+          {more}
+        </>
+      )}
+    </Section>
+  );
+}
+
+function Flows({ report, csv }: { report: Report; csv: React.ReactNode }) {
+  const { visible, more } = usePaged(report.transfers);
+  return (
+    <Section
+      id="flows"
+      flow
+      title={`External flows (${report.transfers.length})`}
+      subtitle="Money that entered or left the wallet without a trade. These are kept out of the period value change. Inflows are labeled by evidence; outflows show their FIFO cost and the price change since it."
+      actions={csv}
+    >
+      {report.transfers.length === 0 ? (
+        <Empty>No external flows in this period.</Empty>
+      ) : (
+        <>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Tx</th>
+                  <th>Type</th>
+                  <th>Asset</th>
+                  <th className="r">Qty</th>
+                  <th className="r">Value</th>
+                  <th>Counterparty</th>
+                  <th className="r">FIFO cost</th>
+                  <th className="r">Price change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((t, i) => (
+                  <tr key={`${t.hash}-${t.asset}-${i}`}>
+                    <td className="num text-ink-2">{fmtDate(t.ts)}</td>
+                    <td><TxLink hash={t.hash} /></td>
+                    <td>
+                      <Badge tone={t.category === "TRANSFER_IN" || t.category === "TRANSFER_OUT" ? "flow" : "warn"}>{t.categoryLabel}</Badge>
+                      <Flags flags={t.flags} />
+                    </td>
+                    <td className="font-medium"><AssetLabel asset={t.asset} symbol={t.symbol} /></td>
+                    <td className="r">
+                      <Qty v={t.direction === "in" ? t.qty : `-${t.qty}`} color />
+                    </td>
+                    <td className="r"><Usd v={t.usd} /></td>
+                    <td><AddrLink address={t.counterparty} type={t.counterpartyType} /></td>
+                    <td className="r">{t.basisUsd ? <Usd v={t.basisUsd} /> : <span className="text-ink-2">-</span>}</td>
+                    <td className="r">{t.holdingResultUsd ? <Usd v={t.holdingResultUsd} sign /> : <span className="text-ink-2">-</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+          {more}
+        </>
+      )}
+    </Section>
+  );
+}
+
+function OpenQuestions({ report, csv }: { report: Report; csv: React.ReactNode }) {
+  const questions = openQuestions(report);
+  return (
+    <Section
+      id="questions"
+      title={`Open questions (${questions.length})`}
+      subtitle="Movements whose treatment depends on facts the chain cannot show, largest first. They keep their effect on the totals (provisional) until someone answers the question."
+      actions={csv}
+    >
+      {questions.length === 0 ? (
+        <Empty>No open questions: every movement has a confirmed category.</Empty>
+      ) : (
+        <TableWrap maxHeight={520}>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Date (UTC)</th>
+                <th>Tx</th>
+                <th>Category</th>
+                <th>Amount</th>
+                <th className="r">Value</th>
+                <th>Question</th>
+              </tr>
+            </thead>
+            <tbody>
+              {questions.map((r, i) => (
+                <tr key={`${r.hash}-${i}`}>
+                  <td className="num text-ink-2">{fmtDate(r.ts)}</td>
+                  <td><TxLink hash={r.hash} /></td>
+                  <td>
+                    <Badge tone="warn">{r.categoryLabel}</Badge>
+                    <div className="mt-1 text-[11px] text-ink-2">{r.classificationStatus === "provisional" ? "Provisional" : "Needs review"}</div>
+                  </td>
+                  <td className="num text-xs">{r.details}</td>
+                  <td className="r"><Usd v={r.usd} /></td>
+                  <td className="max-w-md text-xs">
+                    <div>{r.question}</div>
+                    <div className="mt-0.5 text-ink-2">{r.reason}</div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+    </Section>
+  );
+}
+
+function Gas({ report, csv, csvFees, csvFailed }: { report: Report; csv: React.ReactNode; csvFees: React.ReactNode; csvFailed: React.ReactNode }) {
+  const g = report.gas;
+  return (
+    <Section
+      id="gas"
+      title="Gas and fees"
+      subtitle="Network fees the wallet paid, valued when paid. Failed transactions still cost gas. The fees CSV has one row per transaction with gas used and effective gas price."
+      actions={<>{csv}{report.fees.length > 0 && csvFees}{g.failed.length > 0 && csvFailed}</>}
+    >
+      {g.byCategory.length === 0 ? (
+        <Empty>The wallet sent no transactions in this period.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Activity</th>
+                <th className="r">Transactions</th>
+                <th className="r">ETH</th>
+                <th className="r">USD</th>
+              </tr>
+            </thead>
+            <tbody>
+              {g.byCategory.map((c) => (
+                <tr key={c.label}>
+                  <td>{c.label}</td>
+                  <td className="r num">{c.txCount}</td>
+                  <td className="r"><Qty v={c.eth} /></td>
+                  <td className="r"><Usd v={c.usd} /></td>
+                </tr>
+              ))}
+              <tr className="total">
+                <td>Total</td>
+                <td className="r num">{g.byCategory.reduce((a, c) => a + c.txCount, 0)}</td>
+                <td className="r"><Qty v={g.totalEth} /></td>
+                <td className="r"><Usd v={g.totalUsd} /></td>
+              </tr>
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      {g.failed.length > 0 && (
+        <div className="border-t border-line">
+          <div className="px-4 pt-3 text-xs font-medium text-ink-2 sm:px-5">Failed transactions ({g.failed.length})</div>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Tx</th>
+                  <th>To</th>
+                  <th>Method</th>
+                  <th className="r">Gas ETH</th>
+                  <th className="r">Gas USD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {g.failed.map((f) => (
+                  <tr key={f.hash}>
+                    <td className="num text-ink-2">{fmtDate(f.ts)}</td>
+                    <td><TxLink hash={f.hash} /></td>
+                    <td><AddrLink address={f.to} /></td>
+                    <td className="font-mono text-xs">{f.method}</td>
+                    <td className="r"><Qty v={f.gasEth} /></td>
+                    <td className="r"><Usd v={f.gasUsd} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function Tokens({ report, csv, csvUnpriced }: { report: Report; csv: React.ReactNode; csvUnpriced: React.ReactNode }) {
+  return (
+    <Section
+      id="tokens"
+      title="Other tokens"
+      subtitle={
+        report.meta.scope === "core"
+          ? "Priced tokens outside the core assets. With the core scope they are listed here but not counted in totals. Unpriced tokens (often spam) are always excluded."
+          : "Priced tokens outside the core assets. With the all-tokens scope they count in totals and P&L. Unpriced tokens (often spam) are always excluded."
+      }
+      actions={<>{report.otherTokens.length > 0 && csv}{report.unpricedTokens.length > 0 && csvUnpriced}</>}
+    >
+      {report.otherTokens.length === 0 ? (
+        <Empty>No other priced tokens moved in this period.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Token</th>
+                <th>Address</th>
+                <th className="r">Start qty</th>
+                <th className="r">Start value</th>
+                <th className="r">End qty</th>
+                <th className="r">End value</th>
+                <th className="r">Movements</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.otherTokens.map((t) => (
+                <tr key={t.asset}>
+                  <td className="font-medium"><AssetLabel asset={t.asset} symbol={t.symbol} /> <span className="text-xs font-normal text-ink-2">{t.name}</span></td>
+                  <td><AddrLink address={t.asset} /></td>
+                  <td className="r"><Qty v={t.openingQty} muted /></td>
+                  <td className="r"><Usd v={t.openingUsd} /></td>
+                  <td className="r"><Qty v={t.closingQty} muted /></td>
+                  <td className="r"><Usd v={t.closingUsd} /></td>
+                  <td className="r num">{t.movements}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      {report.unpricedTokens.length > 0 && (
+        <div className="border-t border-line px-4 py-3 text-xs text-ink-2 sm:px-5">
+          <span className="font-medium">Unpriced tokens excluded ({report.unpricedTokens.length}): </span>
+          {report.unpricedTokens.slice(0, 40).map((t, i) => (
+            <span key={t.asset}>
+              {i > 0 && ", "}
+              <a href={etherscanAddress(t.asset)} target="_blank" rel="noopener noreferrer">{t.symbol}</a>
+            </span>
+          ))}
+          {report.unpricedTokens.length > 40 && <span> and {report.unpricedTokens.length - 40} more (see CSV)</span>}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function Ledger({ report, csv }: { report: Report; csv: React.ReactNode }) {
+  const [showAll, setShowAll] = useState(false);
+  const rows = showAll ? report.ledger : report.ledger.filter((l) => l.inScope);
+  const { visible, more } = usePaged(rows, 50);
+  return (
+    <Section
+      id="ledger"
+      title={`Ledger (${rows.length})`}
+      subtitle="Every balance movement with its category, including gas. This is the row-level file to import into accounting tools."
+      actions={
+        <>
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+            Include tokens outside scope
+          </label>
+          {csv}
+        </>
+      }
+    >
+      {rows.length === 0 ? (
+        <Empty>No movements in this period.</Empty>
+      ) : (
+        <>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Tx</th>
+                  <th>Category</th>
+                  <th>Asset</th>
+                  <th className="r">Qty</th>
+                  <th className="r">Price</th>
+                  <th className="r">Value</th>
+                  <th>Counterparty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((l, i) => (
+                  <tr key={`${l.hash}-${l.asset}-${l.categoryLabel}-${i}`} className={l.inScope ? "" : "opacity-60"}>
+                    <td className="num text-ink-2">{fmtDate(l.ts)}</td>
+                    <td><TxLink hash={l.hash} /></td>
+                    <td className={`text-xs ${EXTERNAL_CATEGORIES.has(l.category) ? "text-flow" : ""}`}>{l.categoryLabel}</td>
+                    <td className="font-medium"><AssetLabel asset={l.asset} symbol={l.symbol} /></td>
+                    <td className="r"><Qty v={l.qty} color /></td>
+                    <td className="r"><span className="num text-ink-2">{l.priceUsd ? fmtUsd(l.priceUsd) : "n/a"}</span></td>
+                    <td className="r"><Usd v={l.usd} /></td>
+                    <td><AddrLink address={l.counterparty} type={l.counterpartyType} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+          {more}
+        </>
+      )}
+    </Section>
+  );
+}
+
+function Method({ report }: { report: Report }) {
+  return (
+    <Section id="method" title="Methodology and sources">
+      <div className="grid gap-6 px-4 py-4 text-[13px] text-ink-2 sm:px-5 md:grid-cols-[2fr_1fr]">
+        <ul className="list-disc space-y-1.5 pl-5">
+          {report.meta.method.map((m) => (
+            <li key={m}>{m}</li>
+          ))}
+        </ul>
+        <div>
+          <div className="mb-1.5 font-medium text-ink">Data sources</div>
+          <ul className="list-disc space-y-1.5 pl-5">
+            {report.meta.sources.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ul>
+          <div className="mt-4 mb-1.5 font-medium text-ink">Data coverage checks</div>
+          <ul className="space-y-1.5">
+            {report.coverage.map((c) => (
+              <li key={c.key} className="text-xs">
+                <Badge tone={c.status === "complete" ? "ok" : "warn"}>{c.status}</Badge> <span className="text-ink">{c.label}</span>
+                <div className="mt-0.5">{c.detail}</div>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 text-xs text-ink-2">
+            Report ID <span className="font-mono">{report.meta.reportId}</span>, schema v{report.meta.schemaVersion}, app v{report.meta.version}
+          </div>
+        </div>
+      </div>
+    </Section>
+  );
+}

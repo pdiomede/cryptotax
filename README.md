@@ -1,0 +1,112 @@
+[Changelog](CHANGELOG.md) | [License (MIT)](LICENSE.md)
+
+# Crypto Tax
+
+Turn a wallet's on-chain activity into a clear, auditable tax report. Enter an Ethereum wallet (address or ENS) and a date range: the app shows how the balance moved, separating external flows (deposits and withdrawals) from trading, fees and income, and exports it all to CSV and PDF.
+
+The report is legislation-neutral: it gives auditable numbers and flags the items whose treatment depends on the jurisdiction. It is an analytical aid, not tax advice.
+
+## Features
+
+- **Balances** of ETH, WETH, USDC, USDT, DAI, EURC, WBTC and cbBTC at the start and end date, read from an archive node.
+- **Roll-forward** per asset: opening plus every flow equals closing, checked against the chain.
+- **Page one statuses**: quantities reconciled, items that need classification, data coverage.
+- **Open questions**: review items largest first, each with the question to answer.
+- **Value bridge**: external flows (inflows split by evidence) separated from the period value change.
+- **Swaps** with venue, FIFO cost basis and a result labeled by basis (period or in-period).
+- **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
+- **Scope**: core 8 assets (default) or all priced tokens, with coin logos in the report and PDF.
+- **Exports**: a JSON snapshot, CSV per table or a ZIP bundle with a manifest, and a PDF. All carry the same report ID.
+
+## Setup
+
+Requirements: macOS or Linux with Node.js 20 or newer. The launcher installs pnpm and the dependencies if they are missing.
+
+```bash
+cp config.env.example config.env
+```
+
+Then add your keys to `config.env` (see [Configuration](#configuration)).
+
+## Usage
+
+```bash
+./runWebApp.sh
+```
+
+The launcher checks Node.js, pnpm and the dependencies, installs what is missing, frees the port if an older copy of this app still holds it (it never stops other apps), then starts the app at `http://localhost:<PORT_NUMBER>`.
+
+| Command | What it does |
+|---|---|
+| `./runWebApp.sh` | Development server |
+| `./runWebApp.sh --prod` | Builds and runs the production server (faster) |
+| `./runWebApp.sh --help` | Shows the options |
+
+The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter a wallet and a date range (or a quick range: last year, this year to date, last 30 or 7 days), press **Build report**, then use **Download snapshot (JSON)**, **Export CSV (ZIP)**, **Export PDF** or the **CSV** button of a table. Without the launcher, `pnpm install` then `pnpm dev` also reads `PORT_NUMBER`.
+
+## Exports
+
+Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
+
+CSV bundle (schema v2), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+
+| File | One row per |
+|---|---|
+| `summary.csv` | headline figure or status |
+| `balances.csv`, `exposures.csv`, `rollforward.csv` | asset, exposure group, asset |
+| `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas or rebase>`), price source and time, basis source, classification status, exclusion reason |
+| `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
+| `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token |
+| `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
+
+Changed in schema v2: snake_case headers, `report_id` column, totals moved from `balances.csv` to `summary.csv`, exposures in their own file, `warnings.txt` replaced by coverage checks in the manifest, new `fees.csv`.
+
+## Configuration
+
+All settings live in `config.env`, which is git-ignored: never commit it. Real environment variables with the same names take precedence.
+
+| Variable | Required | Description |
+|---|---|---|
+| `ETHERSCAN_API` | Yes | Free API key from [etherscan.io/myapikey](https://etherscan.io/myapikey) |
+| `ALCHEMY_ENDPOINT` | Yes | Ethereum mainnet archive RPC URL, e.g. `https://eth-mainnet.g.alchemy.com/v2/<key>` (Alchemy free tier works) |
+| `PORT_NUMBER` | No | Port of the web app (default 3000, the template suggests 3737) |
+| `SITE_URL` | No | Public URL of the app, for absolute links in social previews (default `http://localhost:<port>`) |
+| `ETHERSCAN_RPS` | No | Etherscan requests per second (default 3, the free plan rate; raise it only on a paid plan) |
+| `DISABLE_CACHE` | No | Set to `1` to turn off the local cache (see [Using cache](#using-cache)) |
+
+## Using cache
+
+The app saves API responses for past data in `.cache/` (project folder, git-ignored). Running the same wallet and period again is then much faster and uses fewer Etherscan calls.
+
+- **Cached:** Etherscan transaction lists and date-to-block lookups when the end date is more than one hour in the past, and DefiLlama prices older than one day. This data no longer changes.
+- **Never cached:** balances from the archive node (read fresh for every report) and anything from the last hour.
+- **Clear it:** delete the folder with `rm -rf .cache`. It is rebuilt by the next report.
+- **Turn it off:** set `DISABLE_CACHE=1` in `config.env` and restart the app. Nothing is read from or written to the cache.
+- **When:** clear or disable it if a data source corrected past data, or to check a report against fresh data.
+
+## How it works
+
+1. Dates are UTC: start at 00:00:00, end at 23:59:59. Each maps to the last block before it.
+2. Balances at both blocks come from the archive node; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama.
+3. Each transaction is classified from the wallet's net change per asset: swap, wrap, transfer, contract flow, staking withdrawal, failed.
+4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH is not a disposal.
+5. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
+6. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
+
+```
+Period value change after external and scope flows = Closing value - Opening value - Net external flows
+```
+
+## Test
+
+```bash
+pnpm test
+```
+
+`pnpm typecheck` and `pnpm lint` check types and style. Tests use fixtures and need no API keys. If `examples/consultant/` holds a `report.json` (a saved `/api/report` response), its acceptance checks run too.
+
+## Limits
+
+- Ethereum mainnet only, one wallet at a time (transfers between your own wallets show as external flows).
+- No cost basis before the start date: opening balances use the start-date price (period basis), and swaps that use them say so. No NFTs.
+- FIFO only, USD only. Staking withdrawals are split by amount; the validator's status is not checked.

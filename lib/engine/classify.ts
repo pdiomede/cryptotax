@@ -1,0 +1,164 @@
+import { ETH_KEY, RECEIPT_TOKEN_PATTERN, WETH_ADDRESS } from "@/lib/config/tokens";
+import { venueName } from "@/lib/config/venues";
+import { FLAG } from "@/lib/labels";
+import { shortAddr } from "@/lib/format";
+import type { Category, CounterpartyType, Leg, Movement, Normalized, TxGroup, TxMeta } from "@/lib/types";
+
+export interface ClassifyContext {
+  wallet: string;
+  /** Asset keys inside the report universe (core assets + priced tokens). */
+  universe: Set<string>;
+  symbolOf: (asset: string) => string;
+  counterpartyType: (address: string) => CounterpartyType;
+}
+
+/** Net each asset across all movements of one tx; keep the main counterparty. */
+function netLegs(movements: Movement[]): Leg[] {
+  const byAsset = new Map<string, { delta: bigint; cps: Map<string, bigint> }>();
+  for (const m of movements) {
+    const e = byAsset.get(m.asset) ?? { delta: BigInt(0), cps: new Map<string, bigint>() };
+    e.delta += m.delta;
+    const abs = m.delta < BigInt(0) ? -m.delta : m.delta;
+    e.cps.set(m.counterparty, (e.cps.get(m.counterparty) ?? BigInt(0)) + abs);
+    byAsset.set(m.asset, e);
+  }
+  const legs: Leg[] = [];
+  for (const [asset, e] of byAsset) {
+    if (e.delta === BigInt(0)) continue;
+    let cp = "";
+    let best = BigInt(-1);
+    for (const [addr, amount] of e.cps) {
+      if (amount > best) {
+        best = amount;
+        cp = addr;
+      }
+    }
+    legs.push({ asset, delta: e.delta, counterparty: cp });
+  }
+  return legs;
+}
+
+function swapVenue(meta: TxMeta | null, movements: Movement[], wallet: string): string {
+  const direct = venueName(meta?.to);
+  if (direct) return direct;
+  for (const m of movements) {
+    const v = venueName(m.counterparty);
+    if (v) return v;
+  }
+  // A call to the wallet itself is a smart-account batch (e.g. EIP-7702):
+  // name the contract the assets actually went to instead.
+  if (meta && meta.from === wallet && meta.to && meta.to !== wallet) return `Contract ${shortAddr(meta.to)}`;
+  const cp = movements.find((m) => m.delta < BigInt(0))?.counterparty ?? movements[0]?.counterparty;
+  if (cp && cp.startsWith("0x")) return `Via ${shortAddr(cp)}`;
+  return "Settled by a third party";
+}
+
+/**
+ * Group movements by transaction and give each group one category.
+ * Rules work on the wallet's net change per asset, gas excluded.
+ */
+export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[] {
+  const w = ctx.wallet.toLowerCase();
+  const byHash = new Map<string, Movement[]>();
+  for (const m of n.movements) {
+    const list = byHash.get(m.hash) ?? [];
+    list.push(m);
+    byHash.set(m.hash, list);
+  }
+  // Transactions the wallet sent but that moved nothing still cost gas.
+  for (const meta of n.txMeta.values()) {
+    if (meta.from === w && !byHash.has(meta.hash)) byHash.set(meta.hash, []);
+  }
+
+  const groups: TxGroup[] = [];
+  for (const [hash, movements] of byHash) {
+    const meta = n.txMeta.get(hash) ?? null;
+    const first = movements[0];
+    const allLegs = netLegs(movements);
+    const legs = allLegs.filter((l) => ctx.universe.has(l.asset));
+    const unpricedLegs = allLegs.filter((l) => !ctx.universe.has(l.asset));
+    const flags: string[] = [];
+    let counterparty: string | null = null;
+    let counterpartyType: CounterpartyType = "unknown";
+    let venue: string | null = venueName(meta?.to);
+    let category: Category;
+
+    const outs = legs.filter((l) => l.delta < BigInt(0));
+    const ins = legs.filter((l) => l.delta > BigInt(0));
+    const unpricedIn = unpricedLegs.filter((l) => l.delta > BigInt(0));
+    const unpricedOut = unpricedLegs.filter((l) => l.delta < BigInt(0));
+    const symbols = (ls: Leg[]) => ls.map((l) => ctx.symbolOf(l.asset)).join(", ");
+
+    if (meta?.isError && meta.from === w) {
+      category = "FAILED";
+    } else if (movements.length > 0 && movements.every((m) => m.source === "beacon")) {
+      category = "STAKING_WITHDRAWAL";
+      counterparty = "beacon-chain";
+      counterpartyType = "contract";
+    } else if (legs.length === 0 && unpricedLegs.length === 0) {
+      // Net-zero movements, or a transaction the wallet sent to itself (often a nonce cancel).
+      const toSelf = meta?.from === w && meta.to === w;
+      category = movements.length > 0 || toSelf ? "SELF" : "CONTRACT_CALL";
+    } else if (legs.length === 0) {
+      category = "UNPRICED_ONLY";
+    } else if (
+      legs.length === 2 &&
+      legs.some((l) => l.asset === ETH_KEY) &&
+      legs.some((l) => l.asset === WETH_ADDRESS) &&
+      legs[0].delta === -legs[1].delta
+    ) {
+      category = legs.find((l) => l.asset === WETH_ADDRESS)!.delta > BigInt(0) ? "WRAP" : "UNWRAP";
+      venue = "WETH contract";
+    } else if (outs.length > 0 && ins.length > 0) {
+      category = "SWAP";
+      venue = swapVenue(meta, movements, w);
+      const allSymbols = allLegs.map((l) => ctx.symbolOf(l.asset));
+      if (allSymbols.some((s) => RECEIPT_TOKEN_PATTERN.test(s))) flags.push(FLAG.receiptToken);
+      if (unpricedLegs.length > 0) flags.push(`Also moved unpriced token(s): ${symbols(unpricedLegs)}`);
+    } else if (outs.length > 0) {
+      counterparty = outs[0].counterparty;
+      counterpartyType = ctx.counterpartyType(counterparty);
+      if (unpricedIn.length > 0) {
+        category = "OUTFLOW_CONTRACT";
+        flags.push(`Received unpriced token(s) ${symbols(unpricedIn)}: possible DeFi deposit or LP`);
+      } else if (counterpartyType === "contract") {
+        category = "OUTFLOW_CONTRACT";
+      } else {
+        category = "TRANSFER_OUT";
+        if (counterpartyType === "unknown") flags.push(FLAG.cpUnknown);
+      }
+    } else {
+      counterparty = ins[0].counterparty;
+      counterpartyType = ctx.counterpartyType(counterparty);
+      if (unpricedOut.length > 0) {
+        category = "INFLOW_CONTRACT";
+        flags.push(`Sent unpriced token(s) ${symbols(unpricedOut)}: possible DeFi withdrawal`);
+      } else if (counterpartyType === "contract") {
+        category = "INFLOW_CONTRACT";
+      } else {
+        category = "TRANSFER_IN";
+        if (counterpartyType === "unknown") flags.push(FLAG.cpUnknown);
+      }
+    }
+
+    groups.push({
+      hash,
+      block: meta?.block ?? first?.block ?? 0,
+      ts: meta?.ts ?? first?.ts ?? 0,
+      txIndex: meta?.txIndex ?? first?.txIndex ?? 0,
+      category,
+      legs,
+      unpricedLegs,
+      gasWei: meta?.gasWei ?? BigInt(0),
+      venue,
+      counterparty,
+      counterpartyType,
+      flags,
+      meta,
+      validatorIndex: category === "STAKING_WITHDRAWAL" ? movements[0]?.validatorIndex : undefined,
+    });
+  }
+
+  groups.sort((a, b) => a.block - b.block || a.txIndex - b.txIndex);
+  return groups;
+}

@@ -1,0 +1,710 @@
+@import "tailwindcss";
+
+/* Class-based dark mode: <html class="dark"> (the default). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Brand palette (logo and social image): midnight navy #0D1736, cobalt #132F77,
+ * deep violet #422DB1, bright violet #815AFA, lavender #A294F9, cool white #F5F7FE.
+ * Components use only the semantic tokens below, never raw hex values.
+ */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fe; /* page background */
+  --surface: #ffffff; /* cards and tables */
+  --selected: #eeeafe; /* selected and hovered rows, selected option */
+  --text: #0d1736; /* primary text */
+  --text-2: #4d5874; /* secondary text */
+  --border: #dce2f2; /* dividers */
+  --input-border: #7986a6; /* input outline */
+  --accent: #5236ca; /* primary action, links, focus ring */
+  --accent-text: #ffffff; /* text on primary action */
+  --flow: #2454a4; /* external flow label */
+  --pos: #096641; /* positive amount */
+  --neg: #ad2435; /* negative amount */
+  --warn-bg: #fff7e0;
+  --warn-border: #f2c94c;
+  --warn-text: #6b4e00;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #0d142b;
+  --surface: #17223e;
+  --selected: #29234e;
+  --text: #f3f4fc;
+  --text-2: #b2bedb;
+  --border: #303d61;
+  --input-border: #7584a9;
+  --accent: #ab97ff;
+  --accent-text: #191131;
+  --flow: #8fb8ff;
+  --pos: #70e0af;
+  --neg: #ff9aa8;
+  --warn-bg: #2a2310;
+  --warn-border: #8a6d1a;
+  --warn-text: #f2d27a;
+}
+
+/* Derived tokens: computed from the ones above, so they follow the theme. */
+:root {
+  --surface-2: var(--bg); /* table header and total rows */
+  --accent-hover: color-mix(in srgb, var(--accent) 82%, var(--text));
+  --link: var(--accent);
+  --link-hover: var(--text);
+  --focus: var(--accent);
+  --ok-text: var(--pos);
+  --ok-bg: color-mix(in srgb, var(--pos) 14%, var(--surface));
+  --flow-bg: color-mix(in srgb, var(--flow) 12%, var(--surface));
+  --bar-total: var(--input-border);
+  --bar-flow: var(--flow);
+  --bar-pos: var(--pos);
+  --bar-neg: var(--neg);
+  --track: var(--bg);
+  /* Report section menu bar: violet-tinted so it reads as navigation, not as a card. */
+  --menu-bg: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  --menu-border: color-mix(in srgb, var(--accent) 35%, var(--border));
+  --menu-hover: color-mix(in srgb, var(--accent) 22%, var(--surface));
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-selected: var(--selected);
+  --color-line: var(--border);
+  --color-input: var(--input-border);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-2);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
+  --color-flow: var(--flow);
+  --color-pos: var(--pos);
+  --color-neg: var(--neg);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@layer base {
+  html {
+    background: var(--bg);
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  }
+
+  /* Links: no underline, color change on hover. */
+  a {
+    color: var(--link);
+    text-decoration: none;
+    transition: color 0.15s ease, background-color 0.15s ease;
+  }
+  a:hover {
+    color: var(--link-hover);
+    text-decoration: none;
+  }
+
+  /* Visible keyboard focus on every interactive element. */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--accent);
+  }
+}
+
+@layer components {
+  /* ---------- Form fields ---------- */
+  .field {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--input-border);
+    border-radius: 8px;
+    transition: border-color 0.15s ease;
+  }
+  .field:hover {
+    border-color: var(--text-2);
+  }
+  .field::placeholder {
+    color: var(--text-2);
+    opacity: 1;
+  }
+
+  /* ---------- Tooltips: pure CSS, shown on hover and keyboard focus ---------- */
+  .has-tip {
+    position: relative;
+  }
+  .tooltip {
+    pointer-events: none;
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: max-content;
+    max-width: 280px;
+    white-space: normal;
+    text-align: left;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.35;
+    background: var(--text);
+    color: var(--bg);
+    opacity: 0;
+    transform: translateY(-2px);
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    z-index: 50;
+  }
+  .has-tip:hover > .tooltip,
+  .has-tip:focus-visible > .tooltip {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* Rich tooltip card: surface colors, a title, a grid of coins and a footer. */
+  .tooltip.tooltip-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.35);
+  }
+  .tooltip-card-title {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .tooltip-card-foot {
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    color: var(--text-2);
+  }
+  .coin-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 14px;
+  }
+  .coin-row {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    column-gap: 8px;
+    align-items: center;
+  }
+  .coin-row .asset-icon {
+    grid-row: span 2;
+  }
+  .coin-symbol {
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .coin-name {
+    color: var(--text-2);
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  /* ---------- Coin logos ---------- */
+  .asset-icon {
+    flex: none;
+    border-radius: 50%;
+  }
+  /* The ETH and WBTC logos sit on near-black discs: a faint ring keeps their edge visible on dark surfaces. */
+  .dark img.asset-icon {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
+  }
+  .asset-icon-letter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .asset-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  /* ---------- Report section menu bar ---------- */
+  .menubar {
+    background: color-mix(in srgb, var(--menu-bg) 94%, transparent);
+    border: 1px solid var(--menu-border);
+    border-radius: 12px;
+    box-shadow: 0 6px 18px -10px rgb(0 0 0 / 0.45);
+    backdrop-filter: blur(8px);
+  }
+  .menubar-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 12px;
+    border-radius: 8px;
+    color: var(--text);
+    font-weight: 500;
+    transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .menubar-link:hover {
+    background: var(--menu-hover);
+    color: var(--text);
+  }
+  .menubar-link[aria-current="location"] {
+    background: var(--accent);
+    color: var(--accent-text);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .menubar-link {
+      transition: none;
+    }
+  }
+
+  /* ---------- Pill switcher with a sliding thumb ---------- */
+  .switch {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .switch-thumb {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc(50% - 3px);
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+    transition: transform 0.25s cubic-bezier(0.3, 0.7, 0.4, 1);
+  }
+  .switch[data-index="1"] .switch-thumb {
+    transform: translateX(100%);
+  }
+  .switch-opt {
+    position: relative;
+    z-index: 1;
+    padding: 5px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-2);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.2s ease;
+  }
+  .switch-opt:hover {
+    color: var(--text);
+  }
+  .switch-opt[aria-checked="true"] {
+    color: var(--accent-text);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .switch-thumb {
+      transition: none;
+    }
+  }
+
+  /* ---------- Round header buttons: help and theme toggle ---------- */
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .icon-btn:hover {
+    border-color: var(--input-border);
+    background: var(--selected);
+  }
+  /* Help: a question mark in a ring, drawn with CSS. */
+  .help-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid var(--text);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .icon-btn:hover .help-icon {
+    color: var(--text);
+  }
+
+  /* Theme toggle: pure CSS sun and moon. */
+  .theme-icon {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    transition: transform 0.3s ease, box-shadow 0.3s ease, background 0.3s ease;
+  }
+  /* Dark mode shows the sun: click to go light. */
+  .dark .theme-icon {
+    width: 10px;
+    height: 10px;
+    background: var(--text);
+    box-shadow:
+      0 -8px 0 -3px var(--text),
+      0 8px 0 -3px var(--text),
+      8px 0 0 -3px var(--text),
+      -8px 0 0 -3px var(--text),
+      5.7px 5.7px 0 -3px var(--text),
+      -5.7px -5.7px 0 -3px var(--text),
+      5.7px -5.7px 0 -3px var(--text),
+      -5.7px 5.7px 0 -3px var(--text);
+  }
+  /* Light mode shows the moon: click to go dark. */
+  :root:not(.dark) .theme-icon {
+    background: transparent;
+    box-shadow: inset -5px -3px 0 0 var(--text);
+    transform: rotate(-20deg);
+  }
+
+  /* ---------- Calendar date picker ---------- */
+  .cal-trigger {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 38px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .cal-trigger[aria-expanded="true"] {
+    border-color: var(--accent);
+  }
+  /* Small calendar page: frame with a thick top bar and two rings. */
+  .cal-glyph {
+    position: relative;
+    flex: none;
+    width: 15px;
+    height: 14px;
+    border: 1.5px solid var(--text-2);
+    border-top-width: 4px;
+    border-radius: 3px;
+  }
+  .cal-glyph::before,
+  .cal-glyph::after {
+    content: "";
+    position: absolute;
+    top: -7px;
+    width: 2px;
+    height: 5px;
+    border-radius: 1px;
+    background: var(--text-2);
+  }
+  .cal-glyph::before {
+    left: 2px;
+  }
+  .cal-glyph::after {
+    right: 2px;
+  }
+  .cal-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 40;
+    width: 304px;
+    padding: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 18px 48px -16px color-mix(in srgb, var(--bg) 20%, #000 80%);
+    animation: cal-in 0.14s ease-out;
+  }
+  @keyframes cal-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+  .cal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .cal-title {
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .cal-title:hover {
+    background: var(--selected);
+    color: var(--accent);
+  }
+  .cal-nav {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .cal-nav:hover:not(:disabled) {
+    background: var(--selected);
+  }
+  .cal-nav:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  /* Chevrons drawn with two borders of a rotated square. */
+  .cal-nav::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 8px;
+    height: 8px;
+    border-top: 2px solid var(--text);
+    border-right: 2px solid var(--text);
+  }
+  .cal-prev::before {
+    transform: translate(-30%, -50%) rotate(-135deg);
+  }
+  .cal-next::before {
+    transform: translate(-70%, -50%) rotate(45deg);
+  }
+  .cal-week,
+  .cal-row {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+  }
+  .cal-week {
+    margin-bottom: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-2);
+    text-align: center;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .cal-row + .cal-row {
+    margin-top: 2px;
+  }
+  .cal-day {
+    width: 100%;
+    height: 36px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .cal-day:hover:not(:disabled) {
+    background: var(--selected);
+    color: var(--accent);
+  }
+  .cal-day.is-outside {
+    color: var(--text-2);
+  }
+  .cal-day.is-range {
+    background: var(--selected);
+  }
+  .cal-day.is-edge {
+    background: var(--selected);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .cal-day.is-today {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+  .cal-day.is-selected,
+  .cal-day.is-selected:hover {
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .cal-day:disabled,
+  .cal-cell:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .cal-cells {
+    display: grid;
+    gap: 6px;
+  }
+  .cal-cells-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .cal-cells-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .cal-years {
+    max-height: 236px;
+    overflow-y: auto;
+    padding: 2px;
+  }
+  .cal-cell {
+    height: 44px;
+    border-radius: 10px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .cal-cell:hover:not(:disabled) {
+    background: var(--selected);
+    color: var(--accent);
+  }
+  .cal-cell.is-selected {
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .cal-foot {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .cal-link {
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .cal-link:hover:not(:disabled) {
+    background: var(--selected);
+  }
+  .cal-link:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  /* ---------- Docs ---------- */
+  .doc-mark {
+    background: var(--selected);
+    color: var(--accent);
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  input[type="search"]::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  /* ---------- Report helpers ---------- */
+  .num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pos {
+    color: var(--pos);
+  }
+  .neg {
+    color: var(--neg);
+  }
+  .flow {
+    color: var(--flow);
+  }
+
+  table.data {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  table.data th {
+    position: sticky;
+    top: 0;
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-weight: 500;
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  table.data th.flow {
+    color: var(--flow);
+  }
+  table.data td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  table.data tr:last-child td {
+    border-bottom: none;
+  }
+  table.data tbody tr:hover td {
+    background: var(--selected);
+  }
+  table.data th.r,
+  table.data td.r {
+    text-align: right;
+  }
+  table.data tr.total td {
+    font-weight: 600;
+    background: var(--surface-2);
+  }
+
+  .bridge-bar {
+    position: absolute;
+    top: 50%;
+    height: 14px;
+    transform: translateY(-50%);
+    border-radius: 4px;
+  }
+  /* Texture on decreases, so they never rely on color alone (green and red are
+     close for red-green color blindness, especially in dark mode). */
+  .bar-hatch {
+    background-image: repeating-linear-gradient(
+      135deg,
+      transparent 0 3px,
+      color-mix(in srgb, var(--surface) 60%, transparent) 3px 5px
+    );
+  }
+  .bridge-row:hover .bridge-tip {
+    opacity: 1;
+  }
+  .bridge-tip {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+}

@@ -1,0 +1,81 @@
+// Acceptance checks on the consultant's example (examples/consultant/). They run only
+// when the folder holds a schema v2 report.json; the fixture tests cover the same rules.
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderToBuffer } from "@react-pdf/renderer";
+import JSZip from "jszip";
+import { describe, expect, it } from "vitest";
+import { D } from "@/lib/decimal";
+import { fileBase, zipFiles } from "@/lib/export/csv";
+import { ReportPdf } from "@/lib/export/pdf";
+import { fmtUsd } from "@/lib/format";
+import { verifyReportId } from "@/lib/snapshot";
+import { statusLine } from "@/lib/status";
+import type { Report } from "@/lib/types";
+import { parseCsv } from "./helpers/csv";
+import { csvFacts, mismatches, pdfFacts } from "./helpers/exportFacts";
+import { pdfText } from "./helpers/pdfText";
+
+const DIR = "examples/consultant";
+const JSON_PATH = join(DIR, "report.json");
+const report: Report | null = existsSync(JSON_PATH) ? JSON.parse(readFileSync(JSON_PATH, "utf8")) : null;
+const ready = !!report && report.meta?.schemaVersion >= 2;
+const files = existsSync(DIR) ? readdirSync(DIR) : [];
+const savedPdf = files.find((f) => f.endsWith(".pdf"));
+const savedZip = files.find((f) => f.endsWith(".zip"));
+
+describe.runIf(ready)("consultant example snapshot", () => {
+  const r = report!;
+
+  it("is an intact snapshot", () => {
+    expect(verifyReportId(r)).toBe(true);
+  });
+
+  it("reconciles all 8 tracked quantities and still lists the USDC contract outflow", () => {
+    expect(statusLine(r)).toBe("8/8 tracked asset quantities reconcile · 1 item needs classification");
+    const q = r.review.find((x) => x.details.startsWith("-12.478275 USDC"))!;
+    expect(q.classificationStatus).toBe("provisional");
+    expect(q.question).toContain("Provisional outflow from tracked assets");
+    expect(fmtUsd(q.usd)).toBe("$12.47");
+    expect(r.transfers.find((t) => t.qty === "12.478275")!.category).toBe("OUTFLOW_CONTRACT");
+  });
+
+  it("keeps gas and the opening value at full precision and rounds only for display", () => {
+    expect(Number(r.summary.gasUsd)).toBeCloseTo(0.47380285, 8);
+    expect(fmtUsd(r.summary.gasUsd)).toBe("$0.47");
+    const balances = parseCsv(zipFiles(r)[`${fileBase(r)}_balances.csv`]);
+    const opening = balances.reduce((a, b) => a.add(new D(b.opening_usd || "0")), new D(0));
+    expect(opening.eq(r.summary.openingUsd)).toBe(true);
+    expect(fmtUsd(opening.toString())).toBe("$51.07");
+  });
+
+  it("renders a PDF that agrees with the CSV bundle and labels the swap basis", async () => {
+    const buf = await renderToBuffer(<ReportPdf r={r} />);
+    const text = pdfText(buf);
+    const flat = text.replace(/\s+/g, " ");
+    expect(flat).toContain(statusLine(r));
+    expect(flat).toContain("Swap result vs. period basis: -$0.27");
+    expect(flat).toContain("Historical acquisition basis unavailable");
+    const zip = zipFiles(r);
+    expect(mismatches(csvFacts(zip[`${fileBase(r)}_summary.csv`]), pdfFacts(text))).toEqual([]);
+    if (process.env.EXAMPLE_OUT) {
+      writeFileSync(join(process.env.EXAMPLE_OUT, `${fileBase(r)}.pdf`), buf);
+      const out = new JSZip();
+      for (const [name, content] of Object.entries(zip)) out.file(name, content);
+      writeFileSync(join(process.env.EXAMPLE_OUT, `${fileBase(r)}_csv.zip`), await out.generateAsync({ type: "nodebuffer" }));
+    }
+  }, 60_000);
+});
+
+describe.runIf(!!savedPdf && !!savedZip)("consultant's saved PDF and ZIP", () => {
+  it("are reported as a mismatch when they come from two builds", async () => {
+    const pdf = pdfFacts(pdfText(readFileSync(join(DIR, savedPdf!))));
+    const zip = await JSZip.loadAsync(readFileSync(join(DIR, savedZip!)));
+    const summaryName = Object.keys(zip.files).find((n) => /summary\.csv$/.test(n))!;
+    const csv = csvFacts(await zip.file(summaryName)!.async("string"));
+    const diff = mismatches(pdf, csv);
+    // The PDF was built at 07:58 UTC and the ZIP at 08:03 UTC: different blocks and closing values.
+    expect(diff.length).toBeGreaterThan(0);
+    expect(diff.some((d) => d.startsWith("endBlock"))).toBe(true);
+  });
+});

@@ -1,0 +1,160 @@
+import { CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
+// Content of the online docs page (/docs). Plain text only; keep it in sync with README.md.
+
+export type DocBlock = { p: string } | { list: string[] };
+
+export interface DocSection {
+  id: string;
+  title: string;
+  /** Group heading shown in the table of contents. */
+  group: string;
+  blocks: DocBlock[];
+}
+
+export const DOCS: DocSection[] = [
+  {
+    id: "overview",
+    group: "Getting started",
+    title: "What Crypto Tax does",
+    blocks: [
+      { p: "Crypto Tax explains how a wallet's balance moved between two dates. It separates external flows (deposits and withdrawals) from trading, fees and income, and checks every number against the chain." },
+      { p: "The report is legislation-neutral: it gives auditable numbers and flags the items whose treatment depends on the jurisdiction. It is an analytical aid, not tax advice." },
+    ],
+  },
+  {
+    id: "first-report",
+    group: "Getting started",
+    title: "Build your first report",
+    blocks: [
+      {
+        list: [
+          "Enter a wallet address (0x...) or an ENS name.",
+          "Pick the start and end date in the calendars, or use a quick range (last year, this year to date, last 30 or 7 days). Dates are UTC.",
+          "Press Build report. Active wallets or long periods can take a minute; repeat runs are faster.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "scope",
+    group: "Using the app",
+    title: "Scope: what totals include",
+    blocks: [
+      { p: `${CORE_LABEL} (default) counts ${CORE_SYMBOLS_TEXT}. Hover the option to see each coin. Other tokens are listed but not counted; a swap with them shows as value moving in or out of scope.` },
+      { p: "All priced tokens counts every token with a reliable USD price, including airdrops and meme tokens." },
+    ],
+  },
+  {
+    id: "exports",
+    group: "Using the app",
+    title: "Exports",
+    blocks: [
+      { p: "Every build is one snapshot with a report ID. The screen, every PDF page and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff." },
+      {
+        list: [
+          "Download snapshot (JSON): the report itself; the PDF and every CSV can be rebuilt from it.",
+          "CSV: the button on each table downloads that table.",
+          "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
+          "Ledger rows have an event id (<tx>:<asset>:<in, out, gas or rebase>) that the swaps, flows, fees and open questions files reference. USD keeps full precision; signed columns are positive into the wallet.",
+          "Export PDF: page one with statuses and open questions, the main tables, then an appendix with inactive assets, exposures, coverage checks and the ledger.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "reading",
+    group: "Using the app",
+    title: "Reading the numbers",
+    blocks: [
+      {
+        list: [
+          "Page one shows three statuses: tracked asset quantities that reconcile, items that need classification, and data coverage (Complete, Partial or Unavailable).",
+          "Green amounts with + are increases, red amounts with a minus sign are decreases, zero stays neutral. An amount under one cent shows as <$0.01.",
+          "External flows are labeled in blue: they are kept out of the period value change.",
+          "Use the sun and moon button to switch between light and dark mode. The choice is remembered.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "balances",
+    group: "Report sections",
+    title: "Balance breakdown",
+    blocks: [{ p: `${CORE_SYMBOLS_TEXT} at the start and end date, with quantity, price, USD value and change. Assets with no balance and no activity are hidden unless you show them. Exposure lines group ETH, BTC, USD stablecoins and EUR stablecoins.` }],
+  },
+  {
+    id: "rollforward",
+    group: "Report sections",
+    title: "Roll-forward",
+    blocks: [{ p: "For each asset: opening balance plus every flow equals the closing balance, checked against the chain. A difference other than zero means a flow was not captured." }],
+  },
+  {
+    id: "bridge",
+    group: "Report sections",
+    title: "Value bridge",
+    blocks: [{ p: "How the USD value moved from start to end. Deposits and withdrawals are separated first (inflows split into transfers, likely staking rewards, returned principal and unresolved), so the period value change after external and scope flows shows only swap results, unrealized P&L, gas and price changes." }],
+  },
+  {
+    id: "swaps",
+    group: "Report sections",
+    title: "Swaps",
+    blocks: [{ p: "Every trade with venue, sold and bought legs, USD value, effective price, FIFO cost basis and swap result. The result says which lots it used: period basis (the opening balance at the start-date price, so the historical acquisition basis is unavailable), in-period lots, or both." }],
+  },
+  {
+    id: "flows",
+    group: "Report sections",
+    title: "External flows and open questions",
+    blocks: [
+      { p: "Transfers in and out of the wallet, plus inflows from and outflows to contracts and staking withdrawals. Beacon withdrawals under 32 ETH are labeled likely staking rewards, 32 ETH or more returned principal." },
+      { p: "Open questions lists the movements whose treatment depends on facts the chain cannot show, largest first, each with the question to answer. Outflows to contracts are provisional: they count as outflows until you know what the wallet got back." },
+    ],
+  },
+  {
+    id: "gas",
+    group: "Report sections",
+    title: "Gas and fees",
+    blocks: [{ p: "Network fees paid by the wallet, by activity, valued when paid. Failed transactions still cost gas and are listed separately. The fees CSV has one row per transaction with receipt status, gas used and effective gas price." }],
+  },
+  {
+    id: "ledger",
+    group: "Report sections",
+    title: "Other tokens and ledger",
+    blocks: [{ p: "Other tokens lists priced tokens outside the core assets and the unpriced (often spam) tokens that are excluded. The ledger has every balance movement with its category, for import into accounting tools." }],
+  },
+  {
+    id: "running",
+    group: "Running the app",
+    title: "Start the app",
+    blocks: [
+      { list: ["Run ./runWebApp.sh: it installs missing dependencies, frees the port if an older copy of the app holds it, and starts the app.", "Add --prod for the faster production server.", "The port comes from PORT_NUMBER in config.env (default 3000). API keys go in the same file: ETHERSCAN_API and ALCHEMY_ENDPOINT."] },
+    ],
+  },
+  {
+    id: "cache",
+    group: "Running the app",
+    title: "Using cache",
+    blocks: [
+      { p: "API responses for past data are saved in the .cache folder, so running the same wallet and period again is faster. Balances are always read fresh." },
+      { list: ["Clear it: delete the .cache folder.", "Turn it off: set DISABLE_CACHE=1 in config.env and restart the app."] },
+    ],
+  },
+  {
+    id: "limits",
+    group: "Running the app",
+    title: "Limits",
+    blocks: [
+      {
+        list: [
+          "Ethereum mainnet only, one wallet at a time: transfers between your own wallets show as external flows.",
+          "No cost basis before the start date: opening balances use the start-date price (period basis).",
+          "FIFO only and USD only. NFTs are not covered.",
+        ],
+      },
+    ],
+  },
+];
+
+/** All searchable text of a section. */
+export function sectionText(s: DocSection): string {
+  return [s.title, ...s.blocks.flatMap((b) => ("p" in b ? [b.p] : b.list))].join(" ");
+}

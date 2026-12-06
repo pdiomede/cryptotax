@@ -1,0 +1,35 @@
+{
+  "name": "cryptotax",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/next.mjs dev --turbopack",
+    "build": "next build --turbopack",
+    "start": "node scripts/next.mjs start",
+    "lint": "eslint",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-pdf/renderer": "^4.9.2",
+    "decimal.js": "^10.6.0",
+    "jszip": "^3.10.2",
+    "next": "15.5.29",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "viem": "^2.58.10",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3",
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "15.5.29",
+    "tailwindcss": "^4",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  }
+}

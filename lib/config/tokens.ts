@@ -1,0 +1,140 @@
+import type { AssetInfo } from "@/lib/types";
+
+export const ETH_KEY = "ETH";
+export const WETH_ADDRESS = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+
+/** The core assets the balance breakdown always reports, in display order. */
+export const CORE_ASSETS: AssetInfo[] = [
+  {
+    key: ETH_KEY,
+    symbol: "ETH",
+    name: "Ether",
+    decimals: 18,
+    address: null,
+    core: true,
+    priceId: "coingecko:ethereum",
+    icon: "/eth.png",
+  },
+  {
+    key: WETH_ADDRESS,
+    symbol: "WETH",
+    name: "Wrapped Ether",
+    decimals: 18,
+    address: WETH_ADDRESS,
+    core: true,
+    // WETH is redeemable 1:1 for ETH, so it uses the ETH price.
+    priceId: "coingecko:ethereum",
+    icon: "/eth.png",
+  },
+  {
+    key: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    symbol: "USDC",
+    name: "USD Coin",
+    decimals: 6,
+    address: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    core: true,
+    priceId: "ethereum:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    icon: "/usdc.svg",
+  },
+  {
+    key: "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    symbol: "USDT",
+    name: "Tether USD",
+    decimals: 6,
+    address: "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    core: true,
+    priceId: "ethereum:0xdac17f958d2ee523a2206206994597c13d831ec7",
+    icon: "/usdt.svg",
+  },
+  {
+    key: "0x6b175474e89094c44da98b954eedeac495271d0f",
+    symbol: "DAI",
+    name: "Dai Stablecoin",
+    decimals: 18,
+    address: "0x6b175474e89094c44da98b954eedeac495271d0f",
+    core: true,
+    priceId: "ethereum:0x6b175474e89094c44da98b954eedeac495271d0f",
+    icon: "/dai.svg",
+  },
+  {
+    key: "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c",
+    symbol: "EURC",
+    name: "Euro Coin",
+    decimals: 6,
+    address: "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c",
+    core: true,
+    priceId: "ethereum:0x1abaea1f7c830bd89acc67ec4af516284b1bc33c",
+    icon: "/eurc.svg",
+  },
+  {
+    key: "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+    symbol: "WBTC",
+    name: "Wrapped BTC",
+    decimals: 8,
+    address: "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+    core: true,
+    priceId: "ethereum:0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+    icon: "/wbtc.png",
+  },
+  {
+    key: "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+    symbol: "cbBTC",
+    name: "Coinbase Wrapped BTC",
+    decimals: 8,
+    address: "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+    core: true,
+    priceId: "ethereum:0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+    icon: "/cbbtc.png",
+  },
+];
+
+export const CORE_KEYS = new Set(CORE_ASSETS.map((a) => a.key));
+
+/** "Core 8 assets": the count always follows CORE_ASSETS. */
+export const CORE_LABEL = `Core ${CORE_ASSETS.length} assets`;
+
+/** "ETH, WETH, USDC, ... and cbBTC" */
+export const CORE_SYMBOLS_TEXT = `${CORE_ASSETS.slice(0, -1)
+  .map((a) => a.symbol)
+  .join(", ")} and ${CORE_ASSETS[CORE_ASSETS.length - 1].symbol}`;
+
+const ICONS = new Map(CORE_ASSETS.filter((a) => a.icon).map((a) => [a.key, a.icon!]));
+
+/** Logo path for an asset, matched by key (address), never by symbol, so a look-alike token gets none. */
+export function assetIcon(key: string): string | undefined {
+  return ICONS.get(key.toLowerCase() === ETH_KEY.toLowerCase() ? ETH_KEY : key.toLowerCase());
+}
+
+/** Economic exposure groups shown under the balance breakdown. */
+export const EXPOSURE_GROUPS: { label: string; symbols: string[] }[] = [
+  { label: "ETH exposure (ETH + WETH)", symbols: ["ETH", "WETH"] },
+  { label: "BTC exposure (WBTC + cbBTC)", symbols: ["WBTC", "cbBTC"] },
+  { label: "USD stablecoins (USDC + USDT + DAI)", symbols: ["USDC", "USDT", "DAI"] },
+  { label: "EUR stablecoins (EURC)", symbols: ["EURC"] },
+];
+
+export const STABLE_SYMBOLS = new Set(["USDC", "USDT", "DAI", "EURC", "USDS", "PYUSD", "FDUSD", "USDe", "GHO", "crvUSD", "FRAX", "LUSD"]);
+
+/**
+ * Symbols that usually mean a receipt or LP token rather than a plain asset.
+ * A swap into or out of one is flagged for review as a possible DeFi deposit.
+ */
+export const RECEIPT_TOKEN_PATTERN = /^(a[A-Z]|c[A-Z]{3,}|UNI-V2|SLP|BPT|sDAI|sUSDS|stETH|wstETH|rETH|cbETH|.*-f$|.*LP$|.*-LP.*|y[A-Z])/;
+
+/** Tokens whose balance changes without Transfer events. */
+const REBASING_ADDRESSES = new Set([
+  "0xae7ab96520de3a18e5e111b5eaab095312d7fe84", // stETH (Lido)
+  "0x35fa164735182de50811e8e2e824cfb9b6118ac2", // eETH (ether.fi)
+  "0xd46ba6d942050d489dbd938a2c909a5d5039a161", // AMPL
+  "0x2a8e1e676ec238d8a992307b495b45b3feaa5e86", // OUSD
+]);
+// Aave v3 Ethereum aTokens (aEthUSDC, aEthLidoWETH...) and Aave v2 aTokens.
+const REBASING_SYMBOL = /^(aEth[A-Za-z]+|a(USDC|USDT|DAI|WETH|WBTC|LUSD|FRAX|GUSD|SUSD|TUSD|USDP))$/;
+
+export function isRebasing(address: string, symbol: string): boolean {
+  return REBASING_ADDRESSES.has(address.toLowerCase()) || REBASING_SYMBOL.test(symbol);
+}
+
+export function tokenPriceId(address: string): string {
+  return `ethereum:${address.toLowerCase()}`;
+}

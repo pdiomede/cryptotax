@@ -1,0 +1,84 @@
+import type { Category } from "@/lib/types";
+
+export const CATEGORY_LABEL: Record<Category, string> = {
+  SWAP: "Swap",
+  WRAP: "Wrap ETH",
+  UNWRAP: "Unwrap WETH",
+  TRANSFER_IN: "Transfer in",
+  TRANSFER_OUT: "Transfer out",
+  INFLOW_CONTRACT: "Inflow from contract",
+  OUTFLOW_CONTRACT: "Outflow to contract",
+  STAKING_WITHDRAWAL: "Staking withdrawal",
+  CONTRACT_CALL: "Approval / other call",
+  FAILED: "Failed transaction",
+  SELF: "Self transfer",
+  UNPRICED_ONLY: "Unpriced tokens only",
+};
+
+export const GAS_GROUP_LABEL: Record<Category, string> = {
+  SWAP: "Swaps",
+  WRAP: "Wrap and unwrap",
+  UNWRAP: "Wrap and unwrap",
+  TRANSFER_IN: "Transfers",
+  TRANSFER_OUT: "Transfers",
+  INFLOW_CONTRACT: "Contract inflows and outflows",
+  OUTFLOW_CONTRACT: "Contract inflows and outflows",
+  STAKING_WITHDRAWAL: "Contract inflows and outflows",
+  CONTRACT_CALL: "Approvals and other calls",
+  FAILED: "Failed transactions",
+  SELF: "Other",
+  UNPRICED_ONLY: "Unpriced token activity",
+};
+
+export const REVIEW_REASON: Partial<Record<Category, string>> = {
+  INFLOW_CONTRACT:
+    "Inflow from a contract with nothing sent back. Could be a claim, reward, airdrop, protocol withdrawal or bridge. Counted as an external inflow.",
+  OUTFLOW_CONTRACT:
+    "Outflow to a contract with nothing priced received back. Could be a protocol deposit, LP position or bridge. Counted as an external outflow.",
+  STAKING_WITHDRAWAL:
+    "Beacon chain withdrawal. Partial withdrawals are usually staking rewards; a full withdrawal returns principal. Counted as an external inflow.",
+};
+
+/** The question a person answers to classify a review item. */
+export const REVIEW_QUESTION = {
+  OUTFLOW_CONTRACT:
+    "Provisional outflow from tracked assets. What did the wallet get for it: a receipt token, a protocol position or a bridge destination?",
+  INFLOW_CONTRACT: "Unresolved inflow. Is it a reward, an airdrop, a protocol withdrawal or a bridge return?",
+  stakingRewards: "Partial withdrawal (under 32 ETH): likely staking rewards. Confirm the treatment of the rewards.",
+  stakingPrincipal: "Full withdrawal (32 ETH or more): returned principal plus any final rewards. Confirm the split.",
+  SWAP: "Check the cost basis and prices of this swap before relying on its result.",
+  rebase: "Likely yield from a rebasing token. Confirm whether it is income.",
+} as const;
+
+export const FLAG = {
+  receiptToken: "Receipt or LP token leg: may be a DeFi deposit or withdrawal rather than a trade",
+  shortfall: "Disposed more than the tracked lots; cost basis of the excess is 0",
+  priceMissing: "USD price missing; valued at 0",
+  boughtUnpriced: "Bought leg has no price; proceeds valued at the sold leg",
+  cpUnknown: "Counterparty type not checked",
+} as const;
+
+/** Categories that are external flows (deposits and withdrawals), shown in the flow color. */
+export const EXTERNAL_CATEGORIES: ReadonlySet<Category> = new Set<Category>(["TRANSFER_IN", "TRANSFER_OUT", "INFLOW_CONTRACT", "OUTFLOW_CONTRACT"]);
+
+/** Value bridge lines that are external flows, shown in the flow color. */
+export const EXTERNAL_BRIDGE_KEYS: ReadonlySet<string> = new Set(["inEoa", "inStakingRewards", "inStakingPrincipal", "inContract", "outEoa", "outContract", "scopeSwaps"]);
+
+/** Source of every USD price in the report. */
+export const PRICE_SOURCE = "DefiLlama";
+
+/** Headline result: closing value minus opening value minus net external flows. */
+export const PERIOD_CHANGE_LABEL = "Period value change after external and scope flows";
+
+/** Swap result label by the basis of what was sold. */
+export const SWAP_RESULT_LABEL = {
+  period: "Swap result vs. period basis",
+  "in-period": "Swap result (in-period basis)",
+  mixed: "Swap result (mixed basis)",
+  none: "Swap result (no tracked basis)",
+} as const;
+
+export const BASIS_NOTE = {
+  historical: "Historical acquisition basis unavailable",
+  shortfall: "Part of the amount sold had no tracked lots (basis 0)",
+} as const;

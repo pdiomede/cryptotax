@@ -1,0 +1,156 @@
+import type {
+  EsBeaconWithdrawal,
+  EsInternalTx,
+  EsNormalTx,
+  EsTokenTx,
+} from "@/lib/types";
+import { cacheGet, cacheSet } from "./cache";
+
+const BASE = "https://api.etherscan.io/v2/api";
+const PAGE_SIZE = 10000; // Etherscan caps page * offset at 10,000.
+/** Block 1 was mined at 2015-07-30 15:26:28 UTC. Earlier times map to the genesis block. */
+export const FIRST_BLOCK_TS = 1438269988;
+const DEFAULT_RPS = 3;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class EtherscanError extends Error {}
+
+/**
+ * Etherscan V2 client (Ethereum mainnet, chainid=1) with a simple rate limiter,
+ * retries, block-window pagination and an optional file cache.
+ */
+export class Etherscan {
+  private nextSlot = 0;
+  private readonly interval: number;
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly chainId = 1,
+    requestsPerSecond = DEFAULT_RPS,
+  ) {
+    // A missing or invalid setting (NaN, 0, negative) falls back to the free plan rate
+    // instead of turning the rate limiter off.
+    const rps = Number.isFinite(requestsPerSecond) && requestsPerSecond > 0 ? requestsPerSecond : DEFAULT_RPS;
+    this.interval = Math.ceil(1000 / rps) + 20;
+  }
+
+  private async slot() {
+    const now = Date.now();
+    const wait = Math.max(0, this.nextSlot - now);
+    this.nextSlot = Math.max(now, this.nextSlot) + this.interval;
+    if (wait > 0) await sleep(wait);
+  }
+
+  async call<T>(params: Record<string, string | number>, opts: { cache?: boolean } = {}): Promise<T> {
+    const query = new URLSearchParams({ chainid: String(this.chainId) });
+    for (const [k, v] of Object.entries(params)) query.set(k, String(v));
+    const cacheKey = query.toString();
+    if (opts.cache) {
+      const hit = await cacheGet<T>("etherscan", cacheKey);
+      if (hit !== undefined) return hit;
+    }
+    query.set("apikey", this.apiKey);
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await this.slot();
+      try {
+        const res = await fetch(`${BASE}?${query.toString()}`, { cache: "no-store" });
+        if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as { status: string; message: string; result: unknown };
+        if (json.status === "1") {
+          if (opts.cache) await cacheSet("etherscan", cacheKey, json.result);
+          return json.result as T;
+        }
+        const detail = typeof json.result === "string" ? json.result : "";
+        if (/no (transactions|records) found/i.test(json.message) || (Array.isArray(json.result) && json.result.length === 0)) {
+          const empty = [] as unknown as T;
+          if (opts.cache) await cacheSet("etherscan", cacheKey, empty);
+          return empty;
+        }
+        if (/rate limit|too many|timeout|try again/i.test(detail + json.message)) {
+          throw new Error(detail || json.message);
+        }
+        // A real API error (bad key, bad params, plan restriction): do not retry.
+        throw new EtherscanError(`Etherscan ${params.action}: ${detail || json.message}`);
+      } catch (err) {
+        if (err instanceof EtherscanError) throw err;
+        lastError = err;
+        await sleep(400 * 2 ** attempt);
+      }
+    }
+    throw new EtherscanError(`Etherscan ${params.action} failed after retries: ${String(lastError)}`);
+  }
+
+  /** Last block mined at or before the timestamp. */
+  async blockAtOrBefore(ts: number, cache: boolean): Promise<number> {
+    // Etherscan finds no block before block 1, so the first day of mainnet would fail.
+    if (ts < FIRST_BLOCK_TS) return 0;
+    const result = await this.call<string>(
+      { module: "block", action: "getblocknobytime", timestamp: ts, closest: "before" },
+      { cache },
+    );
+    const n = Number(result);
+    if (!Number.isFinite(n)) throw new EtherscanError(`Etherscan getblocknobytime returned ${result}`);
+    return n;
+  }
+
+  /**
+   * Fetch a full account list for a block range. When a page hits the 10k cap,
+   * rows from the last block are dropped and the next query starts at that
+   * block, so nothing is duplicated or lost without needing a unique row key.
+   */
+  private async list<T extends { blockNumber: string }>(
+    action: string,
+    address: string,
+    startBlock: number,
+    endBlock: number,
+    cache: boolean,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    let from = startBlock;
+    for (;;) {
+      const rows = await this.call<T[]>(
+        {
+          module: "account",
+          action,
+          address,
+          startblock: from,
+          endblock: endBlock,
+          page: 1,
+          offset: PAGE_SIZE,
+          sort: "asc",
+        },
+        { cache },
+      );
+      if (!Array.isArray(rows)) throw new EtherscanError(`Etherscan ${action} returned an unexpected result`);
+      if (rows.length < PAGE_SIZE) {
+        out.push(...rows);
+        return out;
+      }
+      const lastBlock = Number(rows[rows.length - 1].blockNumber);
+      if (lastBlock === from) {
+        throw new EtherscanError(`More than ${PAGE_SIZE} ${action} rows in block ${from}; cannot paginate.`);
+      }
+      out.push(...rows.filter((r) => Number(r.blockNumber) < lastBlock));
+      from = lastBlock;
+    }
+  }
+
+  txlist(address: string, startBlock: number, endBlock: number, cache: boolean) {
+    return this.list<EsNormalTx>("txlist", address, startBlock, endBlock, cache);
+  }
+
+  txlistInternal(address: string, startBlock: number, endBlock: number, cache: boolean) {
+    return this.list<EsInternalTx>("txlistinternal", address, startBlock, endBlock, cache);
+  }
+
+  tokentx(address: string, startBlock: number, endBlock: number, cache: boolean) {
+    return this.list<EsTokenTx>("tokentx", address, startBlock, endBlock, cache);
+  }
+
+  beaconWithdrawals(address: string, startBlock: number, endBlock: number, cache: boolean) {
+    return this.list<EsBeaconWithdrawal>("txsBeaconWithdrawal", address, startBlock, endBlock, cache);
+  }
+}

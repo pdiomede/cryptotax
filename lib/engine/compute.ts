@@ -1,0 +1,945 @@
+import { CORE_ASSETS, ETH_KEY, EXPOSURE_GROUPS, STABLE_SYMBOLS, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
+import { D, type Dec, ZERO, fromRaw, str, sum } from "@/lib/decimal";
+import { BASIS_NOTE, CATEGORY_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
+import { fmtDate, fmtDateIso, fmtQty, shortAddr } from "@/lib/format";
+import { SCHEMA_VERSION, computeReportId } from "@/lib/snapshot";
+import { type ConsumeResult, LotBook } from "./lots";
+import type {
+  AssetInfo,
+  BalanceRow,
+  BasisSource,
+  BridgeLine,
+  ClassificationStatus,
+  CounterpartyType,
+  CoverageCheck,
+  ExclusionReason,
+  ExposureRow,
+  FailedTxRow,
+  FeeRow,
+  InflowEvidence,
+  LedgerRow,
+  OtherTokenRow,
+  Report,
+  ReportMeta,
+  ReviewRow,
+  RollRow,
+  Scope,
+  SwapLeg,
+  SwapRow,
+  TokenMeta,
+  TransferRow,
+  TxGroup,
+  UnpricedTokenRow,
+} from "@/lib/types";
+
+/** A price with the time of the data point actually used. */
+export interface PriceQuote {
+  price: Dec;
+  /** Timestamp of the price point (null when the source does not say). */
+  ts: number | null;
+  confidence: number | null;
+}
+
+export interface PriceBook {
+  /** USD price of the asset at the timestamp, or null when unknown. */
+  at(asset: string, ts: number): Dec | null;
+  /** Same price with its quote time and confidence, when the source has them. */
+  quote?(asset: string, ts: number): PriceQuote | null;
+}
+
+export interface ComputeInput {
+  meta: Omit<ReportMeta, "method" | "sources" | "scope" | "reportId" | "schemaVersion" | "currency" | "partial" | "requestedEndTs" | "startBlockHash" | "endBlockHash"> &
+    Partial<Pick<ReportMeta, "requestedEndTs" | "startBlockHash" | "endBlockHash">>;
+  scope: Scope;
+  /** Every priced asset (core + priced tokens), by key. */
+  assets: Map<string, AssetInfo>;
+  /** Tokens seen in the period that have no reliable price, with why they are excluded. */
+  unpricedTokens: Map<string, TokenMeta & { exclusionReason?: ExclusionReason }>;
+  groups: TxGroup[];
+  opening: Record<string, bigint>;
+  closing: Record<string, bigint>;
+  prices: PriceBook;
+  counterpartyType: (address: string) => CounterpartyType;
+  /** Checks done while fetching data (lists, beacon, counterparties, balances). */
+  coverage?: CoverageCheck[];
+}
+
+type Bucket =
+  | "transfersIn"
+  | "transfersOut"
+  | "contractIn"
+  | "contractOut"
+  | "swapIn"
+  | "swapOut"
+  | "wrapNet"
+  | "gas"
+  | "rebase";
+
+const BUCKETS: Bucket[] = ["transfersIn", "transfersOut", "contractIn", "contractOut", "swapIn", "swapOut", "wrapNet", "gas", "rebase"];
+
+const abs = (x: bigint) => (x < BigInt(0) ? -x : x);
+
+/** A full beacon withdrawal returns the 32 ETH stake; anything smaller is a partial (rewards) sweep. */
+const FULL_WITHDRAWAL_ETH = new D(32);
+
+export const eventId = (hash: string, asset: string, role: "in" | "out" | "gas" | "rebase") => `${hash || "period"}:${asset}:${role}`;
+
+export function methodNotes(scope: Scope): string[] {
+  return [
+    "Period boundaries are in UTC: the start date begins at 00:00:00 and the end date ends at 23:59:59. A period that ends today stops at the effective cutoff shown in the header (partial period).",
+    "Opening and closing balances are read from an archive node at the last block before each boundary, so they are exact on-chain values, not reconstructed.",
+    scope === "core"
+      ? `Scope: the ${CORE_ASSETS.length} core assets (${CORE_SYMBOLS_TEXT}). Other tokens are listed but do not count in totals; a swap between a core asset and another token moves value in or out of scope and is shown on its own bridge line.`
+      : "Scope: every token with a reliable USD price. Unpriced tokens (spam, unlisted, many LP tokens) are listed separately and excluded.",
+    "Every balance change in between is grouped by transaction and classified from the wallet's net change per asset (gas excluded).",
+    "External flows (transfers in and out, contract inflows and outflows, staking withdrawals) are separated from the period value change, so deposits never count as gains.",
+    "Inflows are split by evidence: staking withdrawals under 32 ETH are partial withdrawals (likely staking rewards), 32 ETH or more is a full withdrawal (returned principal). The validator's status is not checked. Other contract inflows stay unresolved until reviewed.",
+    "Cost basis: opening balances enter FIFO as period-basis lots at the start-date price, because the acquisition cost before the start date is not known. Movements inside the period follow FIFO, and each disposal says whether it used period-basis lots, in-period lots or both.",
+    "Swap result = USD value of what was received minus the FIFO cost basis of what was sold.",
+    "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
+    "Gas is reported at fair market value when paid; ETH spent on gas leaves the FIFO lots at cost.",
+    "Rebasing tokens (stETH, eETH, aTokens and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
+    "USD prices come from DefiLlama at the transaction time (5 minute buckets); the CSV files give the time of each price point used. Stablecoins use their market price, so depegs show up.",
+    "Amounts are kept at full precision. Displayed figures are rounded after summing, so rows may not add up to the cent. The CSV files and the JSON snapshot keep full precision.",
+    "This report is an analytical aid, not tax advice. The treatment of each category depends on your jurisdiction.",
+  ];
+}
+
+export const SOURCES = [
+  "Etherscan V2 API: transactions, internal transactions, token transfers, beacon withdrawals, date to block",
+  "Ethereum archive node (Alchemy): balances and block hashes at the start and end blocks, counterparty code checks",
+  "DefiLlama coins API: historical USD prices",
+];
+
+/** Which kind of lots a disposal used, ignoring any shortfall. */
+function sliceSource(results: ConsumeResult[], startTs: number): "period" | "in-period" | "mixed" | null {
+  const slices = results.flatMap((r) => r.slices);
+  if (slices.length === 0) return null;
+  const period = slices.some((s) => s.acquiredTs === startTs);
+  const inPeriod = slices.some((s) => s.acquiredTs !== startTs);
+  return period && inPeriod ? "mixed" : period ? "period" : "in-period";
+}
+
+function basisSource(results: ConsumeResult[], startTs: number): BasisSource | null {
+  if (results.some((r) => r.shortfall.gt(0))) return "shortfall";
+  return sliceSource(results, startTs);
+}
+
+export function computeReport(input: ComputeInput): Report {
+  const { assets, groups, prices, scope } = input;
+  const { startTs, endTs } = input.meta;
+  const requestedEndTs = input.meta.requestedEndTs ?? endTs;
+
+  const info = (k: string) => assets.get(k)!;
+  const inScope = (k: string) => (scope === "all" ? assets.has(k) : assets.get(k)?.core === true);
+  const qty = (k: string, raw: bigint) => fromRaw(raw, info(k).decimals);
+
+  // Prices: every lookup that values a nonzero amount in scope is counted, and misses are kept.
+  let lookups = 0;
+  const misses = new Map<string, string>(); // "asset@ts" -> symbol
+  const quoteOf = (k: string, ts: number): PriceQuote | null => {
+    if (prices.quote) return prices.quote(k, ts);
+    const p = prices.at(k, ts);
+    return p ? { price: p, ts: null, confidence: null } : null;
+  };
+  const need = (k: string, ts: number): PriceQuote | null => {
+    const q = quoteOf(k, ts);
+    if (inScope(k)) {
+      lookups++;
+      if (!q) misses.set(`${k}@${ts}`, info(k).symbol);
+    }
+    return q;
+  };
+
+  const coreKeys = CORE_ASSETS.map((a) => a.key);
+  const otherKeys = [...assets.keys()]
+    .filter((k) => !coreKeys.includes(k))
+    .sort((a, b) => info(a).symbol.localeCompare(info(b).symbol));
+  const scopeKeys = [...coreKeys, ...otherKeys].filter(inScope);
+
+  const book = new LotBook();
+  const P0 = (k: string) => quoteOf(k, startTs)?.price ?? null;
+  const P1 = (k: string) => quoteOf(k, endTs)?.price ?? null;
+  const priceNotes: string[] = [];
+
+  for (const k of scopeKeys) {
+    const q0 = qty(k, input.opening[k] ?? BigInt(0));
+    if (q0.gt(0)) {
+      const p0 = need(k, startTs)?.price ?? null;
+      book.add(k, q0, p0 ?? ZERO, startTs);
+      if (!p0) priceNotes.push(`No start-date price for ${info(k).symbol}: its opening value shows n/a and counts as 0 in totals.`);
+    }
+    const q1 = qty(k, input.closing[k] ?? BigInt(0));
+    if (q1.gt(0) && !need(k, endTs)) priceNotes.push(`No end-date price for ${info(k).symbol}: its closing value shows n/a and counts as 0 in totals.`);
+  }
+
+  const roll = new Map<string, Record<Bucket, bigint>>();
+  const rollOf = (k: string) => {
+    let r = roll.get(k);
+    if (!r) {
+      r = Object.fromEntries(BUCKETS.map((b) => [b, BigInt(0)])) as Record<Bucket, bigint>;
+      roll.set(k, r);
+    }
+    return r;
+  };
+
+  let inEoa = ZERO;
+  let inStakingRewards = ZERO;
+  let inStakingPrincipal = ZERO;
+  let inContract = ZERO;
+  let outEoa = ZERO;
+  let outContract = ZERO;
+  let scopeSwaps = ZERO;
+  let realized = ZERO;
+  let gasFmv = ZERO;
+  let gasEthTotal = ZERO;
+  let holding = ZERO;
+  let swapVolume = ZERO;
+
+  const swaps: SwapRow[] = [];
+  const transfers: TransferRow[] = [];
+  const review: ReviewRow[] = [];
+  const ledger: LedgerRow[] = [];
+  const failed: FailedTxRow[] = [];
+  const fees: FeeRow[] = [];
+  const gasByGroup = new Map<string, { count: number; eth: Dec; usd: Dec }>();
+  const unpricedCounts = new Map<string, number>();
+  const otherCounts = new Map<string, number>();
+
+  const exclusionOf = (asset: string, priced: boolean): ExclusionReason => {
+    if (!priced) return input.unpricedTokens.get(asset)?.exclusionReason ?? "spam_or_unlisted";
+    return inScope(asset) ? "none" : "out_of_scope";
+  };
+
+  const ledgerRow = (
+    g: TxGroup,
+    o: {
+      asset: string;
+      symbol: string;
+      q: Dec;
+      quote: PriceQuote | null;
+      priced: boolean;
+      counterparty: string;
+      role: "in" | "out" | "gas" | "rebase";
+      label?: string;
+      flags?: string[];
+      basis?: BasisSource | null;
+    },
+  ): LedgerRow => ({
+    eventId: eventId(g.hash, o.asset, o.role),
+    ts: g.ts,
+    hash: g.hash,
+    block: g.block,
+    category: g.category,
+    categoryLabel: o.label ?? CATEGORY_LABEL[g.category],
+    asset: o.asset,
+    symbol: o.symbol,
+    qty: str(o.q),
+    priceUsd: o.quote ? str(o.quote.price) : null,
+    usd: o.quote ? str(o.q.mul(o.quote.price)) : null,
+    priceSource: o.quote ? PRICE_SOURCE : null,
+    priceQuoteTs: o.quote?.ts ?? null,
+    priceConfidence: o.quote?.confidence ?? null,
+    basisSource: o.basis ?? null,
+    classificationStatus: "confirmed",
+    exclusionReason: exclusionOf(o.asset, o.priced),
+    counterparty: o.counterparty,
+    counterpartyType: o.counterparty ? input.counterpartyType(o.counterparty) : "unknown",
+    venue: g.venue ?? "",
+    inUniverse: o.priced,
+    inScope: o.priced && inScope(o.asset),
+    flags: [...g.flags, ...(o.flags ?? [])],
+  });
+  const legRole = (delta: bigint) => (delta < BigInt(0) ? "out" : "in");
+
+  for (const g of groups) {
+    const extra: string[] = [];
+
+    // Gas is paid before the call executes, so it leaves the lots first.
+    let gasEth = ZERO;
+    let gasUsd = ZERO;
+    if (g.gasWei > BigInt(0)) {
+      gasEth = fromRaw(g.gasWei, 18);
+      rollOf(ETH_KEY).gas -= g.gasWei;
+      const c = book.consume(ETH_KEY, gasEth);
+      const q = need(ETH_KEY, g.ts);
+      gasUsd = q ? gasEth.mul(q.price) : ZERO;
+      gasFmv = gasFmv.add(gasUsd);
+      gasEthTotal = gasEthTotal.add(gasEth);
+      holding = holding.add(gasUsd.sub(c.basis));
+      if (c.shortfall.gt(0)) extra.push(FLAG.shortfall);
+      const label = GAS_GROUP_LABEL[g.category];
+      const e = gasByGroup.get(label) ?? { count: 0, eth: ZERO, usd: ZERO };
+      gasByGroup.set(label, { count: e.count + 1, eth: e.eth.add(gasEth), usd: e.usd.add(gasUsd) });
+      const basis = basisSource([c], startTs) ?? "shortfall";
+      ledger.push(
+        ledgerRow(g, { asset: ETH_KEY, symbol: "ETH", q: gasEth.neg(), quote: q, priced: true, counterparty: "", role: "gas", label: `Gas fee (${CATEGORY_LABEL[g.category]})`, flags: q ? [] : [FLAG.priceMissing], basis }),
+      );
+      fees.push({
+        eventId: eventId(g.hash, ETH_KEY, "gas"),
+        ts: g.ts,
+        hash: g.hash,
+        category: g.category,
+        receiptStatus: g.meta?.isError ? "failed" : "success",
+        gasUsed: (g.meta?.gasUsed ?? BigInt(0)).toString(),
+        effectiveGasPriceWei: (g.meta?.gasPrice ?? BigInt(0)).toString(),
+        feeEth: str(gasEth),
+        ethPriceUsd: q ? str(q.price) : null,
+        priceQuoteTs: q?.ts ?? null,
+        feeUsd: q ? str(gasUsd) : null,
+        basisSource: basis,
+      });
+    }
+    const gasEventId = g.gasWei > BigInt(0) ? eventId(g.hash, ETH_KEY, "gas") : null;
+
+    if (g.category === "FAILED") {
+      failed.push({
+        ts: g.ts,
+        hash: g.hash,
+        to: g.meta?.to ?? "",
+        method: g.meta?.functionName?.split("(")[0] || g.meta?.methodId || "",
+        gasEth: str(gasEth),
+        gasUsd: str(gasUsd),
+      });
+    }
+
+    for (const l of g.unpricedLegs) {
+      unpricedCounts.set(l.asset, (unpricedCounts.get(l.asset) ?? 0) + 1);
+      const meta = input.unpricedTokens.get(l.asset);
+      const q = meta ? fromRaw(l.delta, meta.decimals) : new D(l.delta.toString());
+      ledger.push(ledgerRow(g, { asset: l.asset, symbol: meta?.symbol ?? "?", q, quote: null, priced: false, counterparty: l.counterparty, role: legRole(l.delta) }));
+    }
+    for (const l of g.legs) {
+      if (!info(l.asset).core) otherCounts.set(l.asset, (otherCounts.get(l.asset) ?? 0) + 1);
+    }
+
+    switch (g.category) {
+      case "SWAP": {
+        const outs = g.legs.filter((l) => l.delta < BigInt(0));
+        const ins = g.legs.filter((l) => l.delta > BigInt(0));
+        const outQ = outs.map((l) => qty(l.asset, abs(l.delta)));
+        const inQ = ins.map((l) => qty(l.asset, l.delta));
+        const outP = outs.map((l) => need(l.asset, g.ts));
+        const inP = ins.map((l) => need(l.asset, g.ts));
+        const outV = outs.map((_, i) => (outP[i] ? outQ[i].mul(outP[i]!.price) : null));
+        const inV = ins.map((_, i) => (inP[i] ? inQ[i].mul(inP[i]!.price) : null));
+        const sumIn = inV.every((v) => v) ? sum(inV as Dec[]) : null;
+        const sumOut = outV.every((v) => v) ? sum(outV as Dec[]) : null;
+
+        let proceeds: Dec;
+        if (sumIn) proceeds = sumIn;
+        else if (sumOut) {
+          proceeds = sumOut;
+          extra.push(FLAG.boughtUnpriced);
+        } else {
+          proceeds = sum(inV.filter((v): v is Dec => !!v));
+          extra.push(FLAG.priceMissing);
+        }
+
+        const touchesScope = g.legs.some((l) => inScope(l.asset));
+        if (!touchesScope) extra.push("No asset in the report scope: listed for completeness, not in totals");
+        else if (g.legs.some((l) => !inScope(l.asset))) {
+          extra.push("Other leg is outside the core scope: its value moves in or out of scope");
+        }
+
+        // Proceeds are split across sold legs by their market value.
+        let basisScope = ZERO;
+        let proceedsScopeOut = ZERO;
+        let anyScopeOut = false;
+        const consumed: ConsumeResult[] = [];
+        const legBasis = new Map<string, BasisSource | null>();
+        const sold: SwapLeg[] = [];
+        outs.forEach((l, i) => {
+          const share = sumOut && sumOut.gt(0) ? outV[i]!.div(sumOut) : new D(1).div(outs.length);
+          if (inScope(l.asset)) {
+            anyScopeOut = true;
+            const c = book.consume(l.asset, outQ[i]);
+            consumed.push(c);
+            legBasis.set(l.asset, basisSource([c], startTs));
+            basisScope = basisScope.add(c.basis);
+            proceedsScopeOut = proceedsScopeOut.add(proceeds.mul(share));
+            if (c.shortfall.gt(0)) extra.push(FLAG.shortfall);
+            rollOf(l.asset).swapOut += l.delta;
+          }
+          sold.push({ asset: l.asset, symbol: info(l.asset).symbol, qty: str(outQ[i]), usd: outV[i] ? str(outV[i]!) : null });
+        });
+
+        // Bought legs take their share of the proceeds as cost basis.
+        let scopeInValue = ZERO;
+        const bought: SwapLeg[] = [];
+        ins.forEach((l, i) => {
+          const share = sumIn && sumIn.gt(0) ? inV[i]!.div(sumIn) : new D(1).div(ins.length);
+          const legCost = proceeds.mul(share);
+          if (inScope(l.asset)) {
+            book.add(l.asset, inQ[i], legCost.div(inQ[i]), g.ts);
+            rollOf(l.asset).swapIn += l.delta;
+            scopeInValue = scopeInValue.add(legCost);
+          }
+          bought.push({ asset: l.asset, symbol: info(l.asset).symbol, qty: str(inQ[i]), usd: inV[i] ? str(inV[i]!) : null });
+        });
+
+        const realizedTx = anyScopeOut ? proceedsScopeOut.sub(basisScope) : null;
+        if (realizedTx) realized = realized.add(realizedTx);
+        scopeSwaps = scopeSwaps.add(scopeInValue.sub(proceedsScopeOut));
+        // A swap with no leg in scope is listed for completeness but stays out of every total.
+        if (touchesScope) swapVolume = swapVolume.add(proceeds);
+
+        let priceText = "";
+        if (outs.length === 1 && ins.length === 1) {
+          const sSym = info(outs[0].asset).symbol;
+          const bSym = info(ins[0].asset).symbol;
+          if (STABLE_SYMBOLS.has(sSym) && !STABLE_SYMBOLS.has(bSym)) {
+            priceText = `1 ${bSym} = ${fmtQty(str(outQ[0].div(inQ[0])))} ${sSym}`;
+          } else {
+            priceText = `1 ${sSym} = ${fmtQty(str(inQ[0].div(outQ[0])))} ${bSym}`;
+          }
+        }
+
+        const slices = anyScopeOut ? sliceSource(consumed, startTs) : null;
+        const basisNotes: string[] = [];
+        if (slices === "period" || slices === "mixed") basisNotes.push(BASIS_NOTE.historical);
+        if (consumed.some((c) => c.shortfall.gt(0))) basisNotes.push(BASIS_NOTE.shortfall);
+        const eventIds = g.legs.map((l) => eventId(g.hash, l.asset, legRole(l.delta)));
+
+        const flags = [...g.flags, ...extra];
+        swaps.push({
+          ts: g.ts,
+          hash: g.hash,
+          venue: g.venue ?? "",
+          sold,
+          bought,
+          valueUsd: str(proceeds),
+          priceText,
+          gasEth: str(gasEth),
+          gasUsd: str(gasUsd),
+          costBasisUsd: anyScopeOut ? str(basisScope) : null,
+          realizedUsd: realizedTx ? str(realizedTx) : null,
+          basisSource: anyScopeOut ? basisSource(consumed, startTs) : null,
+          resultLabel: SWAP_RESULT_LABEL[slices ?? "none"],
+          basisNotes,
+          eventIds,
+          gasEventId,
+          flags,
+        });
+        const reviewFlags = [...g.flags, ...extra.filter((f) => f === FLAG.shortfall || f === FLAG.priceMissing || f === FLAG.boughtUnpriced)];
+        if (touchesScope && reviewFlags.length > 0) {
+          review.push({
+            ts: g.ts,
+            hash: g.hash,
+            category: g.category,
+            categoryLabel: CATEGORY_LABEL.SWAP,
+            reason: reviewFlags.join(". "),
+            question: REVIEW_QUESTION.SWAP,
+            details: `Sold ${sold.map((x) => `${fmtQty(x.qty)} ${x.symbol}`).join(" + ")} for ${bought.map((x) => `${fmtQty(x.qty)} ${x.symbol}`).join(" + ")}`,
+            usd: str(proceeds),
+            eventIds,
+            classificationStatus: "needs_review",
+          });
+        }
+        g.legs.forEach((l) => {
+          const out = l.delta < BigInt(0);
+          ledger.push(
+            ledgerRow(g, {
+              asset: l.asset,
+              symbol: info(l.asset).symbol,
+              q: qty(l.asset, l.delta),
+              quote: quoteOf(l.asset, g.ts),
+              priced: true,
+              counterparty: l.counterparty,
+              role: legRole(l.delta),
+              flags: extra,
+              basis: out ? (legBasis.get(l.asset) ?? null) : null,
+            }),
+          );
+        });
+        break;
+      }
+
+      case "WRAP":
+      case "UNWRAP": {
+        // ETH and WETH are both core assets, so a wrap is always in scope.
+        const src = g.legs.find((l) => l.delta < BigInt(0))!;
+        const dst = g.legs.find((l) => l.delta > BigInt(0))!;
+        const q = qty(src.asset, abs(src.delta));
+        const c = book.consume(src.asset, q);
+        book.addSlices(dst.asset, c.slices);
+        if (c.shortfall.gt(0)) {
+          book.add(dst.asset, c.shortfall, ZERO, g.ts);
+          extra.push(FLAG.shortfall);
+        }
+        rollOf(src.asset).wrapNet += src.delta;
+        rollOf(dst.asset).wrapNet += dst.delta;
+        g.legs.forEach((l) =>
+          ledger.push(
+            ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q: qty(l.asset, l.delta), quote: quoteOf(l.asset, g.ts), priced: true, counterparty: l.counterparty, role: legRole(l.delta), flags: extra }),
+          ),
+        );
+        break;
+      }
+
+      case "TRANSFER_IN":
+      case "INFLOW_CONTRACT":
+      case "STAKING_WITHDRAWAL": {
+        for (const l of g.legs) {
+          const q = qty(l.asset, l.delta);
+          const quote = need(l.asset, g.ts);
+          const p = quote?.price ?? null;
+          const flagsHere = p ? [] : [FLAG.priceMissing];
+          let evidence: InflowEvidence = g.category === "TRANSFER_IN" ? "transfer" : "unresolved";
+          let label = CATEGORY_LABEL[g.category];
+          if (g.category === "STAKING_WITHDRAWAL") {
+            evidence = q.lt(FULL_WITHDRAWAL_ETH) ? "likely_staking_rewards" : "returned_principal";
+            label = evidence === "likely_staking_rewards" ? "Staking withdrawal (likely rewards)" : "Staking withdrawal (returned principal)";
+          }
+          const id = eventId(g.hash, l.asset, "in");
+          ledger.push(ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q, quote, priced: true, counterparty: l.counterparty, role: "in", label, flags: flagsHere }));
+          if (!inScope(l.asset)) continue;
+          const v = p ? q.mul(p) : ZERO;
+          const legFlags = [...g.flags, ...flagsHere];
+          book.add(l.asset, q, p ?? ZERO, g.ts);
+          if (g.category === "TRANSFER_IN") {
+            inEoa = inEoa.add(v);
+            rollOf(l.asset).transfersIn += l.delta;
+          } else {
+            if (evidence === "likely_staking_rewards") inStakingRewards = inStakingRewards.add(v);
+            else if (evidence === "returned_principal") inStakingPrincipal = inStakingPrincipal.add(v);
+            else inContract = inContract.add(v);
+            rollOf(l.asset).contractIn += l.delta;
+          }
+          transfers.push({
+            ts: g.ts,
+            hash: g.hash,
+            direction: "in",
+            category: g.category,
+            categoryLabel: label,
+            asset: l.asset,
+            symbol: info(l.asset).symbol,
+            qty: str(q),
+            priceUsd: p ? str(p) : null,
+            usd: p ? str(v) : null,
+            counterparty: l.counterparty,
+            counterpartyType: g.category === "STAKING_WITHDRAWAL" ? "contract" : input.counterpartyType(l.counterparty),
+            basisUsd: null,
+            holdingResultUsd: null,
+            basisSource: null,
+            evidence,
+            eventId: id,
+            classificationStatus: "confirmed",
+            flags: legFlags,
+          });
+          if (g.category !== "TRANSFER_IN") {
+            const from = l.counterparty === "beacon-chain" ? `beacon chain${g.validatorIndex !== undefined ? ` (validator ${g.validatorIndex})` : ""}` : shortAddr(l.counterparty);
+            review.push({
+              ts: g.ts,
+              hash: g.hash,
+              category: g.category,
+              categoryLabel: label,
+              reason: [REVIEW_REASON[g.category], ...legFlags].filter(Boolean).join(" "),
+              question:
+                g.category === "INFLOW_CONTRACT"
+                  ? REVIEW_QUESTION.INFLOW_CONTRACT
+                  : evidence === "likely_staking_rewards"
+                    ? REVIEW_QUESTION.stakingRewards
+                    : REVIEW_QUESTION.stakingPrincipal,
+              details: `+${fmtQty(str(q))} ${info(l.asset).symbol} from ${from}`,
+              usd: str(v),
+              eventIds: [id],
+              classificationStatus: "provisional",
+            });
+          }
+        }
+        break;
+      }
+
+      case "TRANSFER_OUT":
+      case "OUTFLOW_CONTRACT": {
+        for (const l of g.legs) {
+          const q = qty(l.asset, abs(l.delta));
+          const id = eventId(g.hash, l.asset, "out");
+          if (!inScope(l.asset)) {
+            ledger.push(ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q: q.neg(), quote: quoteOf(l.asset, g.ts), priced: true, counterparty: l.counterparty, role: "out" }));
+            continue;
+          }
+          const quote = need(l.asset, g.ts);
+          const p = quote?.price ?? null;
+          const c = book.consume(l.asset, q);
+          const basis = basisSource([c], startTs);
+          const v = p ? q.mul(p) : ZERO;
+          const legExtra = [...(p ? [] : [FLAG.priceMissing]), ...(c.shortfall.gt(0) ? [FLAG.shortfall] : [])];
+          const legFlags = [...g.flags, ...legExtra];
+          holding = holding.add(v.sub(c.basis));
+          if (g.category === "TRANSFER_OUT") {
+            outEoa = outEoa.add(v);
+            rollOf(l.asset).transfersOut += l.delta;
+          } else {
+            outContract = outContract.add(v);
+            rollOf(l.asset).contractOut += l.delta;
+          }
+          transfers.push({
+            ts: g.ts,
+            hash: g.hash,
+            direction: "out",
+            category: g.category,
+            categoryLabel: CATEGORY_LABEL[g.category],
+            asset: l.asset,
+            symbol: info(l.asset).symbol,
+            qty: str(q),
+            priceUsd: p ? str(p) : null,
+            usd: p ? str(v) : null,
+            counterparty: l.counterparty,
+            counterpartyType: input.counterpartyType(l.counterparty),
+            basisUsd: str(c.basis),
+            holdingResultUsd: p ? str(v.sub(c.basis)) : null,
+            basisSource: basis,
+            evidence: null,
+            eventId: id,
+            classificationStatus: "confirmed",
+            flags: legFlags,
+          });
+          ledger.push(ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q: q.neg(), quote, priced: true, counterparty: l.counterparty, role: "out", flags: legExtra, basis }));
+          if (g.category === "OUTFLOW_CONTRACT") {
+            review.push({
+              ts: g.ts,
+              hash: g.hash,
+              category: g.category,
+              categoryLabel: CATEGORY_LABEL[g.category],
+              reason: [REVIEW_REASON.OUTFLOW_CONTRACT, ...legFlags].filter(Boolean).join(" "),
+              question: REVIEW_QUESTION.OUTFLOW_CONTRACT,
+              details: `-${fmtQty(str(q))} ${info(l.asset).symbol} to ${shortAddr(l.counterparty)}${g.venue ? ` (${g.venue})` : ""}`,
+              usd: str(v),
+              eventIds: [id],
+              classificationStatus: "provisional",
+            });
+          }
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  // ---------- Closing: values, rebases, unrealized, reconciliation ----------
+  let v0 = ZERO;
+  let v1 = ZERO;
+  let lotValue = ZERO;
+  let lotBasis = ZERO;
+  let rebaseUsd = ZERO;
+  let reconciled = true;
+  const reconNotes: string[] = [];
+  const rollforward: RollRow[] = [];
+
+  for (const k of scopeKeys) {
+    const a = info(k);
+    const o = input.opening[k] ?? BigInt(0);
+    const cl = input.closing[k] ?? BigInt(0);
+    const r = rollOf(k);
+    const p0 = P0(k);
+    const p1 = P1(k);
+    v0 = v0.add(p0 ? qty(k, o).mul(p0) : ZERO);
+    v1 = v1.add(p1 ? qty(k, cl).mul(p1) : ZERO);
+    const pos = book.position(k);
+    lotValue = lotValue.add(p1 ? pos.qty.mul(p1) : ZERO);
+    lotBasis = lotBasis.add(pos.basis);
+
+    let computed = BUCKETS.reduce((acc, b) => acc + r[b], o);
+    let diff = cl - computed;
+    if (diff !== BigInt(0) && a.rebasing) {
+      // Rebasing tokens change balance with no Transfer event: show it, flag it.
+      r.rebase = diff;
+      computed += diff;
+      const dq = qty(k, diff);
+      const dv = p1 ? dq.mul(p1) : ZERO;
+      rebaseUsd = rebaseUsd.add(dv);
+      const id = eventId("", k, "rebase");
+      const period: TxGroup = { hash: "", block: input.meta.endBlock, ts: endTs, txIndex: 0, category: "INFLOW_CONTRACT", legs: [], unpricedLegs: [], gasWei: BigInt(0), venue: null, counterparty: null, counterpartyType: "unknown", flags: [], meta: null };
+      ledger.push(ledgerRow(period, { asset: k, symbol: a.symbol, q: dq, quote: quoteOf(k, endTs), priced: true, counterparty: "", role: "rebase", label: "Rebase (balance change without transfer)" }));
+      // Share-based tokens leave 1-wei rounding dust; only real changes need review.
+      if (dv.abs().gte(new D("0.01"))) {
+        review.push({
+          ts: endTs,
+          hash: "",
+          category: "INFLOW_CONTRACT",
+          categoryLabel: "Rebase",
+          reason: "Rebasing token: the balance changed without any transfer. Usually staking or lending yield, so it may be income.",
+          question: REVIEW_QUESTION.rebase,
+          details: `${fmtQty(str(dq), { sign: true })} ${a.symbol} over the period`,
+          usd: str(dv),
+          eventIds: [id],
+          classificationStatus: "provisional",
+        });
+      }
+      diff = BigInt(0);
+    }
+    if (diff !== BigInt(0)) {
+      reconciled = false;
+      reconNotes.push(
+        `${a.symbol}: on-chain closing balance differs from the computed closing by ${fmtQty(str(qty(k, diff)), { sign: true })} ${a.symbol}. Some flow was not captured (for example a mint or burn without a Transfer event, or block rewards).`,
+      );
+    }
+    const touched = o !== BigInt(0) || cl !== BigInt(0) || BUCKETS.some((b) => r[b] !== BigInt(0));
+    if (!a.core && !touched) continue;
+    rollforward.push({
+      asset: k,
+      symbol: a.symbol,
+      core: a.core,
+      opening: str(qty(k, o)),
+      transfersIn: str(qty(k, r.transfersIn)),
+      transfersOut: str(qty(k, r.transfersOut)),
+      contractIn: str(qty(k, r.contractIn)),
+      contractOut: str(qty(k, r.contractOut)),
+      swapIn: str(qty(k, r.swapIn)),
+      swapOut: str(qty(k, r.swapOut)),
+      wrapNet: str(qty(k, r.wrapNet)),
+      gas: str(qty(k, r.gas)),
+      rebase: str(qty(k, r.rebase)),
+      computedClosing: str(qty(k, computed)),
+      onchainClosing: str(qty(k, cl)),
+      difference: str(qty(k, diff)),
+      differenceUsd: str(p1 ? qty(k, diff).mul(p1) : ZERO),
+    });
+  }
+
+  const unrealized = lotValue.sub(lotBasis);
+  const gap = v1.sub(lotValue).sub(rebaseUsd);
+  const inflows = inEoa.add(inStakingRewards).add(inStakingPrincipal).add(inContract);
+  const netExternal = inflows.sub(outEoa).sub(outContract).add(scopeSwaps);
+  const periodChange = v1.sub(v0).sub(netExternal);
+
+  const bridge: BridgeLine[] = [
+    { key: "opening", label: "Opening value (start-date prices)", usd: str(v0), kind: "start" },
+    { key: "inEoa", label: "Transfers in from wallets", usd: str(inEoa), kind: "delta" },
+  ];
+  if (!inStakingRewards.isZero()) {
+    bridge.push({ key: "inStakingRewards", label: "Likely staking rewards (partial withdrawals, review)", usd: str(inStakingRewards), kind: "delta", note: "Beacon withdrawals under 32 ETH." });
+  }
+  if (!inStakingPrincipal.isZero()) {
+    bridge.push({ key: "inStakingPrincipal", label: "Returned staking principal (full withdrawals, review)", usd: str(inStakingPrincipal), kind: "delta", note: "Beacon withdrawals of 32 ETH or more." });
+  }
+  bridge.push(
+    { key: "inContract", label: "Unresolved inflows from contracts (review)", usd: str(inContract), kind: "delta" },
+    { key: "outEoa", label: "Transfers out to wallets", usd: str(outEoa.neg()), kind: "delta" },
+    { key: "outContract", label: "Provisional outflows to contracts (review)", usd: str(outContract.neg()), kind: "delta" },
+  );
+  if (scope === "core") {
+    bridge.push({
+      key: "scopeSwaps",
+      label: "Swaps with other tokens (net value into core assets)",
+      usd: str(scopeSwaps),
+      kind: "delta",
+      note: "Value received from or paid to tokens outside the core assets. Their P&L is outside this report.",
+    });
+  }
+  bridge.push(
+    { key: "beforeResult", label: "Opening value plus net external flows", usd: str(v0.add(netExternal)), kind: "subtotal" },
+    { key: "realized", label: "Swap results vs. FIFO basis", usd: str(realized), kind: "delta", note: "Each swap shows whether it used period-basis or in-period lots." },
+    { key: "unrealized", label: "Unrealized P&L on holdings at end", usd: str(unrealized), kind: "delta" },
+    { key: "gas", label: "Gas fees", usd: str(gasFmv.neg()), kind: "delta" },
+    {
+      key: "holding",
+      label: "Price change on assets sent out or spent on gas",
+      usd: str(holding),
+      kind: "delta",
+      note: "Market value when they left the wallet minus their FIFO cost.",
+    },
+  );
+  if (!rebaseUsd.isZero()) {
+    bridge.push({ key: "rebase", label: "Likely yield: rebasing balance change (review)", usd: str(rebaseUsd), kind: "delta", note: "Likely staking or lending yield." });
+  }
+  bridge.push(
+    {
+      key: "gap",
+      label: "Unreconciled difference",
+      usd: str(gap),
+      kind: "delta",
+      note: "Value of on-chain balance not explained by captured flows. Should be 0.",
+    },
+    { key: "closing", label: "Closing value (end-date prices)", usd: str(v1), kind: "end" },
+  );
+
+  const bridgeSum = v0.add(netExternal).add(realized).add(unrealized).sub(gasFmv).add(holding).add(rebaseUsd).add(gap);
+  if (bridgeSum.sub(v1).abs().gt(new D("0.000001"))) {
+    reconNotes.push(`Value bridge does not close: lines sum to ${bridgeSum.toFixed(2)} vs closing ${v1.toFixed(2)}.`);
+  }
+
+  // ---------- Balance breakdown ----------
+  const activeAsset = (k: string) => {
+    const r = roll.get(k);
+    return (input.opening[k] ?? BigInt(0)) !== BigInt(0) || (input.closing[k] ?? BigInt(0)) !== BigInt(0) || (!!r && BUCKETS.some((b) => r[b] !== BigInt(0)));
+  };
+  const balanceRow = (k: string): BalanceRow => {
+    const a = info(k);
+    const q0 = qty(k, input.opening[k] ?? BigInt(0));
+    const q1 = qty(k, input.closing[k] ?? BigInt(0));
+    const p0 = P0(k);
+    const p1 = P1(k);
+    // A zero balance is worth 0 even without a price; a held amount without a price is n/a.
+    const u0 = p0 ? q0.mul(p0) : q0.isZero() ? ZERO : null;
+    const u1 = p1 ? q1.mul(p1) : q1.isZero() ? ZERO : null;
+    return {
+      asset: k,
+      symbol: a.symbol,
+      openingQty: str(q0),
+      openingPrice: p0 ? str(p0) : null,
+      openingUsd: u0 ? str(u0) : null,
+      closingQty: str(q1),
+      closingPrice: p1 ? str(p1) : null,
+      closingUsd: u1 ? str(u1) : null,
+      deltaQty: str(q1.sub(q0)),
+      deltaUsd: u0 && u1 ? str(u1.sub(u0)) : null,
+      active: activeAsset(k),
+    };
+  };
+  const balances = coreKeys.map(balanceRow);
+  const dec = (v: string | null) => new D(v ?? "0");
+  const exposures: ExposureRow[] = EXPOSURE_GROUPS.map((grp) => {
+    const rows = balances.filter((b) => grp.symbols.includes(b.symbol));
+    const s = (f: "openingQty" | "openingUsd" | "closingQty" | "closingUsd" | "deltaQty" | "deltaUsd") => sum(rows.map((r) => dec(r[f])));
+    return {
+      label: grp.label,
+      openingQty: str(s("openingQty")),
+      openingUsd: str(s("openingUsd")),
+      closingQty: str(s("closingQty")),
+      closingUsd: str(s("closingUsd")),
+      deltaQty: str(s("deltaQty")),
+      deltaUsd: str(s("closingUsd").sub(s("openingUsd"))),
+    };
+  });
+  const coreOpen = sum(balances.map((b) => dec(b.openingUsd)));
+  const coreClose = sum(balances.map((b) => dec(b.closingUsd)));
+
+  const otherTokens: OtherTokenRow[] = otherKeys
+    .map((k) => {
+      const b = balanceRow(k);
+      return {
+        asset: k,
+        symbol: info(k).symbol,
+        name: info(k).name,
+        openingQty: b.openingQty,
+        closingQty: b.closingQty,
+        openingUsd: b.openingUsd ?? "0",
+        closingUsd: b.closingUsd ?? "0",
+        movements: otherCounts.get(k) ?? 0,
+        inScope: inScope(k),
+      };
+    })
+    .filter((r) => r.movements > 0 || r.openingQty !== "0" || r.closingQty !== "0");
+
+  const unpricedTokens: UnpricedTokenRow[] = [...input.unpricedTokens.entries()]
+    .map(([k, m]) => ({ asset: k, symbol: m.symbol, name: m.name, movements: unpricedCounts.get(k) ?? 0, exclusionReason: m.exclusionReason ?? "spam_or_unlisted" }))
+    .filter((r) => r.movements > 0)
+    .sort((a, b) => b.movements - a.movements);
+
+  const gasOrder = ["Swaps", "Transfers", "Wrap and unwrap", "Contract inflows and outflows", "Approvals and other calls", "Failed transactions", "Unpriced token activity", "Other"];
+  const byCategory = [...gasByGroup.entries()]
+    .sort((a, b) => gasOrder.indexOf(a[0]) - gasOrder.indexOf(b[0]))
+    .map(([label, e]) => ({ label, txCount: e.count, eth: str(e.eth), usd: str(e.usd) }));
+
+  // ---------- Classification status: reviewed events stay provisional or need review ----------
+  review.sort((a, b) => a.ts - b.ts);
+  const statusOf = new Map<string, ClassificationStatus>();
+  for (const r of review) for (const id of r.eventIds) statusOf.set(id, r.classificationStatus);
+  for (const l of ledger) l.classificationStatus = statusOf.get(l.eventId) ?? "confirmed";
+  for (const t of transfers) t.classificationStatus = statusOf.get(t.eventId) ?? "confirmed";
+
+  // ---------- Coverage ----------
+  const partial = endTs < requestedEndTs;
+  const missList = [...new Set(misses.values())];
+  const coverage: CoverageCheck[] = [
+    {
+      key: "period",
+      label: "Requested period covered",
+      status: partial ? "partial" : "complete",
+      detail: partial ? `Partial period, data to ${fmtDateIso(endTs)}` : `Full period to ${fmtDateIso(endTs)}`,
+      count: null,
+      messages: partial ? [`Partial period: the end date is today, so data runs to ${fmtDate(endTs)} UTC (block ${input.meta.endBlock}).`] : [],
+    },
+    ...(input.coverage ?? []),
+    {
+      key: "prices",
+      label: "USD prices",
+      status: misses.size === 0 ? "complete" : "partial",
+      detail: misses.size === 0 ? `All ${lookups} needed prices found` : `${misses.size} of ${lookups} needed prices missing (${missList.join(", ")})`,
+      count: misses.size,
+      messages: [
+        ...priceNotes,
+        ...(misses.size > priceNotes.length ? [`${misses.size} price lookups found no USD price (${missList.join(", ")}). Those amounts show n/a and count as 0 in totals.`] : []),
+      ],
+    },
+    {
+      key: "unpriced_tokens",
+      label: "Unpriced tokens excluded",
+      status: "complete",
+      detail: unpricedTokens.length === 0 ? "No unpriced tokens moved" : `${unpricedTokens.length} unpriced token(s) excluded from totals`,
+      count: unpricedTokens.length,
+      messages: [],
+    },
+    {
+      key: "reconciliation",
+      label: "Quantity reconciliation",
+      status: reconNotes.length === 0 ? "complete" : "partial",
+      detail: `${rollforward.filter((r) => r.difference === "0").length} of ${rollforward.length} tracked assets reconcile`,
+      count: rollforward.length,
+      messages: reconNotes,
+    },
+  ];
+
+  const report: Report = {
+    meta: {
+      ...input.meta,
+      reportId: "",
+      schemaVersion: SCHEMA_VERSION,
+      requestedEndTs,
+      partial,
+      startBlockHash: input.meta.startBlockHash ?? null,
+      endBlockHash: input.meta.endBlockHash ?? null,
+      scope,
+      currency: "USD",
+      sources: SOURCES,
+      method: methodNotes(scope),
+    },
+    summary: {
+      openingUsd: str(v0),
+      closingUsd: str(v1),
+      changeUsd: str(v1.sub(v0)),
+      inflowsUsd: str(inflows),
+      outflowsUsd: str(outEoa.add(outContract)),
+      netExternalUsd: str(netExternal),
+      scopeSwapsUsd: str(scopeSwaps),
+      stakingRewardsUsd: str(inStakingRewards),
+      stakingPrincipalUsd: str(inStakingPrincipal),
+      unresolvedInflowsUsd: str(inContract),
+      transfersInUsd: str(inEoa),
+      rebaseUsd: str(rebaseUsd),
+      periodChangeUsd: str(periodChange),
+      realizedUsd: str(realized),
+      unrealizedUsd: str(unrealized),
+      gasUsd: str(gasFmv),
+      gasEth: str(gasEthTotal),
+      swapCount: swaps.length,
+      swapVolumeUsd: str(swapVolume),
+      txCount: groups.length,
+      reviewCount: review.length,
+      reconciled,
+      assetsReconciled: rollforward.filter((r) => r.difference === "0").length,
+      assetsTracked: rollforward.length,
+    },
+    balances,
+    balanceTotals: { openingUsd: str(coreOpen), closingUsd: str(coreClose), deltaUsd: str(coreClose.sub(coreOpen)) },
+    exposures,
+    rollforward,
+    bridge,
+    swaps,
+    transfers,
+    review,
+    gas: { totalEth: str(gasEthTotal), totalUsd: str(gasFmv), byCategory, failed },
+    fees,
+    otherTokens,
+    unpricedTokens,
+    ledger,
+    coverage,
+  };
+  report.meta.reportId = computeReportId(report);
+  return report;
+}

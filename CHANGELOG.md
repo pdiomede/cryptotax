@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project are documented in this file. One version per day (CET), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.0.1] - 2026-12-06
+
+### Added
+
+- Wallet report for one Ethereum wallet over a UTC date range: balances, roll-forward, value bridge, swaps with FIFO P&L, external flows, review items, gas, other tokens and ledger.
+- Scope switch: core 8 assets (ETH, WETH, USDC, USDT, DAI, EURC, WBTC, cbBTC) or all priced tokens; rebasing tokens flagged as likely yield.
+- DAI and EURC as core assets, with a EUR stablecoins exposure line.
+- Coin logos in the report tables and the PDF.
+- Core assets tooltip listing each coin with its logo.
+- "Last 7 days" quick range.
+- CSV (per table or ZIP) and PDF exports.
+- Report ID on screen, every PDF page and every CSV file; JSON snapshot download, also in the ZIP.
+- Effective cutoff, block hashes and a "Partial period" header for periods that end today.
+- Page one statuses (quantities, classification, data coverage) and an Open questions list with the question to answer.
+- Inflows split by evidence: likely staking rewards, returned principal, unresolved.
+- Swap results labeled by basis (period or in-period) with a note when the historical basis is unavailable.
+- `manifest.json` with file roles, row counts, figure sources and coverage checks; `fees.csv` and `exposures.csv`.
+- Ledger event ids referenced by swaps, flows, fees and open questions; price source and time, basis source, classification and exclusion columns.
+- `runWebApp.sh` launcher: installs missing dependencies, frees the port from an older copy of the app, starts the dev or production server.
+- `PORT_NUMBER` setting shared by the launcher and the app; optional `SITE_URL` for social preview links.
+- SEO and social preview tags (Open Graph, Twitter card, structured data) with the Crypto Tax social image.
+- "Using cache" guide in the README.
+- Online docs page with search (`/` or Cmd/Ctrl+K) and table of contents, opened in a new tab from the help icon.
+- Calendar date picker with month and year views, range highlight and keyboard support.
+- Light and dark mode, footer with version and author link, unit tests.
+
+### Changed
+
+- Renamed to Crypto Tax, with the new logo in the header, favicon and PDF.
+- Brand palette for light and dark mode, contrast checked at 4.5:1 or more, visible focus rings.
+- External flows labeled in blue; amounts show explicit plus and minus signs in green and red, zero stays neutral.
+- Tooltips rendered in CSS.
+- Intro cards moved from the home screen to the docs page.
+- "Totals include" is now a pill switcher with arrow key support.
+- Report section bar restyled as a menu bar that highlights the current section.
+- "Last 30 days" now spans exactly 30 days, today included.
+- "Investment result" renamed "Period value change after external and scope flows".
+- USD kept at full precision in the snapshot and CSV, rounded only for display; amounts under one cent show as "<$0.01".
+- CSV schema v2: snake_case headers, one grain per file, data notes as structured coverage checks.
+- PDF: inactive assets, exposures, coverage checks and ledger moved to an appendix.
+
+### Fixed
+
+- Light border around the header logo in dark mode (logo now has transparent corners).
+- Clicking Method in the menu bar now shows its title instead of stopping short.
+- Reports starting on 2015-07-30 (before block 1) no longer fail.
+- API rejects impossible dates (like 2025-02-30) and future end dates instead of shifting them.
+- A failed build no longer leaves the previous report and its exports on screen.
+- Changing the wallet, dates or scope now flags the report as out of date, with an Update button.
+- A transaction sent to the wallet itself is a self transfer, not an approval.
+- Swap volume excludes swaps with no asset in the report scope.
+- CSV cells that start like a formula (for example spam token names) are neutralized for spreadsheets.
+- A failed archive-node balance read now shows a warning instead of a silent zero balance.
+- An invalid `ETHERSCAN_RPS` value no longer turns off rate limiting.
+- Docs page balance section lists all 8 core assets and the EUR stablecoins line.
+- A missing price now shows n/a with a coverage note instead of $0.00.
