@@ -57,7 +57,8 @@ export const DOCS: DocSection[] = [
           "CSV: the button on each table downloads that table.",
           "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
           "Ledger rows have an event id (<tx>:<asset>:<in, out, gas, rebase or rate>) that the swaps, flows, conversions, fees and open questions files reference, plus movement_type (transfer, rebase, conversion, rate_change), valuation_method, conversion_rate and underlying_qty. USD keeps full precision; signed columns are positive into the wallet.",
-          "staking.csv has one row per staking or savings token with its facts at both blocks; conversions.csv one row per linked conversion with both event ids. Schema v4.",
+          "staking.csv has one row per staking or savings token with its facts at both blocks; conversions.csv one row per linked conversion with both event ids.",
+          "positions.csv has one row per DeFi position per block (opening, closing); liabilities.csv one row per debt with borrowed, repaid, interest and price effect. Schema v5.",
           "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
           "Export PDF: page one with statuses and open questions, the main tables, then an appendix with inactive assets, exposures, coverage checks and the ledger.",
         ],
@@ -108,10 +109,27 @@ export const DOCS: DocSection[] = [
     ],
   },
   {
+    id: "positions",
+    group: "Report sections",
+    title: "DeFi positions and liabilities",
+    blocks: [
+      { p: "Aave V3 supply and borrow, ERC-4626 vaults (including MetaMorpho and Morpho Vault V2), Morpho Blue markets and Uniswap v3 liquidity, read on-chain at both blocks from verified contracts. Positions checked shows per protocol whether the read was complete, partial or skipped." },
+      {
+        list: [
+          "The receipt (aToken, vault share, market position, LP side) is the position: it is counted once, and its underlying appears only in the exposures.",
+          "Supply, withdraw, deposit and redeem are linked conversions that carry the cost basis. Interest counts only when the index or shares back it; Uniswap v3 fees only when verified. Uncollected fees are shown but not counted.",
+          "Borrowed funds are not inflows and repayments are not outflows: they change the liability, shown in its own table with interest and price effect. Debt tokens are never assets.",
+          "Net value is the value of tracked assets minus tracked liabilities.",
+          "A position NFT held by a staking or lending contract is listed as unsupported custody and not counted. A contract outflow that matches no supported position stays a provisional open question.",
+        ],
+      },
+    ],
+  },
+  {
     id: "bridge",
     group: "Report sections",
     title: "Value bridge",
-    blocks: [{ p: "How the USD value moved from start to end. Deposits and withdrawals are separated first (inflows split into transfers, likely staking rewards, returned principal and unresolved), so the period value change after external and scope flows shows only swap results, unrealized P&L, gas and price changes." }],
+    blocks: [{ p: "How the net value (tracked assets minus tracked liabilities) moved from start to end. Deposits and withdrawals are separated first (inflows split into transfers, likely staking rewards, returned principal and unresolved), so the period value change after external and scope flows shows only swap results, unrealized P&L, interest, fees, gas and price changes." }],
   },
   {
     id: "swaps",
@@ -168,6 +186,7 @@ export const DOCS: DocSection[] = [
           "No cost basis before the start date: opening balances use the start-date price (period basis).",
           "FIFO only and USD only. NFTs are not covered.",
           "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow.",
+          "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report.",
         ],
       },
     ],

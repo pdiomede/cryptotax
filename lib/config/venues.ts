@@ -21,6 +21,11 @@ export const VENUES: Record<string, string> = {
   "0xba12222222228d8ba445958a75a0704d566bf2c8": "Balancer",
   "0x881d40237659c251811cec9c364ef91dc08d300c": "MetaMask Swaps",
   "0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae": "LI.FI",
+  // Position protocols (verified in lib/config/positions.ts).
+  "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2": "Aave V3 Pool",
+  "0xd01607c3c5ecaba394d8be377a08590149325722": "Aave V3 WETH Gateway",
+  "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb": "Morpho Blue",
+  "0xc36442b4a4522e871399cd717abdd847ab11fe88": "Uniswap v3 Positions",
 };
 
 export function venueName(address: string | null | undefined): string | null {

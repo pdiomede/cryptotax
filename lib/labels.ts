@@ -5,6 +5,10 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   WRAP: "Wrap ETH",
   UNWRAP: "Unwrap WETH",
   CONVERT: "Conversion (same underlying)",
+  BORROW: "Borrow",
+  REPAY: "Repay",
+  POSITION: "Position change",
+  REBALANCE: "Range rebalancing",
   TRANSFER_IN: "Transfer in",
   TRANSFER_OUT: "Transfer out",
   INFLOW_CONTRACT: "Inflow from contract",
@@ -21,6 +25,10 @@ export const GAS_GROUP_LABEL: Record<Category, string> = {
   WRAP: "Wrap and unwrap",
   UNWRAP: "Wrap and unwrap",
   CONVERT: "Wrap and unwrap",
+  BORROW: "Lending and positions",
+  REPAY: "Lending and positions",
+  POSITION: "Lending and positions",
+  REBALANCE: "Lending and positions",
   TRANSFER_IN: "Transfers",
   TRANSFER_OUT: "Transfers",
   INFLOW_CONTRACT: "Contract inflows and outflows",
@@ -52,6 +60,12 @@ export const REVIEW_QUESTION = {
   rebase: "Likely yield from a rebasing token. Confirm whether it is income.",
   conversion: "Conversion between representations of the same underlying: confirm how your jurisdiction treats it",
   rateMissing: "The conversion rate could not be read, so this movement is not explained. Check the token's balance and rate at both blocks.",
+  interest: "Interest on a supplied position, measured on-chain. Confirm whether it is income and when it is recognized.",
+  interestExpense: "Interest accrued on a borrowed position. Confirm whether it is deductible in your jurisdiction.",
+  fees: "Fees earned by a liquidity position and collected. Confirm whether they are income.",
+  rebalance: "The pool traded one token of the position for the other. Confirm whether your jurisdiction treats this as a disposal.",
+  liabilityUnlinked: "A debt changed without a matching asset leg in the wallet. Was it a debt swap, a liquidation, a repayment by someone else, or a transfer of the position?",
+  liabilityUnexplained: "The debt changed by more than borrows, repays and the index or share evidence explain (unlinked changes can carry interest). Check the debt at both blocks.",
 } as const;
 
 export const FLAG = {
@@ -66,6 +80,7 @@ export const FLAG = {
 export const EXTERNAL_CATEGORIES: ReadonlySet<Category> = new Set<Category>(["TRANSFER_IN", "TRANSFER_OUT", "INFLOW_CONTRACT", "OUTFLOW_CONTRACT"]);
 
 /** Value bridge lines that are external flows, shown in the flow color. */
+// Borrow and repay change a liability, so they are not external flows.
 export const EXTERNAL_BRIDGE_KEYS: ReadonlySet<string> = new Set(["inEoa", "inStakingRewards", "inStakingPrincipal", "inContract", "outEoa", "outContract", "scopeSwaps"]);
 
 /** Why a token is excluded from the totals. */
@@ -102,7 +117,29 @@ export const BASIS_NOTE = {
 
 /** Shown wherever a staking or savings token is valued from its underlying. */
 export const ESTIMATE_LABEL = "Estimate from conversion rate";
-export const VALUATION_LABEL = { market_quote: "Market quote", conversion_estimate: ESTIMATE_LABEL } as const;
+export const VALUATION_LABEL = { market_quote: "Market quote", conversion_estimate: ESTIMATE_LABEL, underlying_quote: "Underlying quote" } as const;
+
+/** Net value headlines: tracked assets minus tracked liabilities. */
+export const NET_OPENING_LABEL = "Net value at opening";
+export const NET_CLOSING_LABEL = "Net value at cutoff";
+export const LIABILITIES_LABEL = "Tracked liabilities";
+
+/** Labels of interest, fees and rebalances, with the evidence behind each. */
+export const INTEREST_LABEL = {
+  aave_supply: "Interest on supplied position (evidence: aToken balance)",
+  morpho_supply: "Interest on supplied position (evidence: Morpho supply shares)",
+  aave_debt: "Interest on borrowed position (evidence: debt token balance)",
+  morpho_borrow: "Interest on borrowed position (evidence: Morpho borrow shares)",
+  fees: "Trading fees collected (evidence: Collect event)",
+  rebalance: "Range rebalancing (evidence: liquidity math)",
+} as const;
+
+export const POSITION_STATUS_LABEL = {
+  held: "Held",
+  not_held: "Not held",
+  unsupported_custody: "Unsupported custody",
+  read_failed: "Read failed",
+} as const;
 export const BOOKING_LABEL = {
   carried_basis: "Basis carried",
   scope_flow: "Moves value in or out of scope",

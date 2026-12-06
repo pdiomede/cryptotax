@@ -308,7 +308,7 @@ describe("exports", () => {
         [WSTETH, { opening: fact("1.25"), closing: fact("1.2625"), failed: ok }],
       ]),
     });
-    expect(r.meta.schemaVersion).toBe(4);
+    expect(r.meta.schemaVersion).toBe(5);
     const { csv, manifest, base } = bundle(r);
     const roles = Object.fromEntries((manifest.files as { file: string; role: string }[]).map((f) => [f.file, f.role]));
     expect(roles[`${base}_staking.csv`]).toBe("per_staking_token");
@@ -325,7 +325,7 @@ describe("exports", () => {
     expect(staking.map((x) => x.asset)).toEqual(["stETH", "wstETH"]);
     expect(staking[0].rebase_evidence).toBe("share_rate");
     expect(csv("rollforward")[0]).toHaveProperty("wrap_convert");
-    expect(Object.fromEntries(csv("summary").map((x) => [x.field, x.value])).schema_version).toBe("4");
+    expect(Object.fromEntries(csv("summary").map((x) => [x.field, x.value])).schema_version).toBe("5");
 
     // Opening total rebuilt from balances.csv rows counted in totals.
     const counted = csv("balances").filter((x) => x.counted_in_totals === "yes");

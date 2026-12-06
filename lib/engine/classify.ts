@@ -2,7 +2,9 @@ import { ETH_KEY, RECEIPT_TOKEN_PATTERN, WETH_ADDRESS } from "@/lib/config/token
 import { venueName } from "@/lib/config/venues";
 import { FLAG } from "@/lib/labels";
 import { shortAddr } from "@/lib/format";
-import type { Category, CounterpartyType, Leg, Movement, Normalized, TxGroup, TxMeta } from "@/lib/types";
+import type { Category, CounterpartyType, Leg, Movement, Normalized, PositionLink, TxGroup, TxMeta } from "@/lib/types";
+import { STAKING_BY_KEY, type Registry } from "@/lib/config/staking";
+import { type Collects, matchLinks } from "./positions";
 import { matchConversion } from "./staking";
 
 export interface ClassifyContext {
@@ -11,6 +13,21 @@ export interface ClassifyContext {
   universe: Set<string>;
   symbolOf: (asset: string) => string;
   counterpartyType: (address: string) => CounterpartyType;
+  /** Staking tokens and positions (default: the static staking registry). */
+  registry?: Registry;
+  /** Debt tokens and borrow positions: their legs are liabilities, never assets. */
+  liabilities?: Set<string>;
+  /** Uniswap v3 collects per transaction (fees). */
+  collects?: Collects;
+}
+
+/** Category of a set of links: one kind, or POSITION when they mix. */
+function linkCategory(links: PositionLink[]): Category {
+  const kinds = new Set(links.map((l) => l.kind));
+  if (kinds.size === 1 && kinds.has("convert")) return "CONVERT";
+  if (kinds.size === 1 && kinds.has("borrow")) return "BORROW";
+  if (kinds.size === 1 && kinds.has("repay")) return "REPAY";
+  return "POSITION";
 }
 
 /** Net each asset across all movements of one tx; keep the main counterparty. */
@@ -75,9 +92,13 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
   for (const [hash, movements] of byHash) {
     const meta = n.txMeta.get(hash) ?? null;
     const first = movements[0];
-    const allLegs = netLegs(movements);
+    const netted = netLegs(movements);
+    const liabilityLegs = netted.filter((l) => ctx.liabilities?.has(l.asset));
+    const allLegs = netted.filter((l) => !ctx.liabilities?.has(l.asset));
     const legs = allLegs.filter((l) => ctx.universe.has(l.asset));
     const unpricedLegs = allLegs.filter((l) => !ctx.universe.has(l.asset));
+    const registry = ctx.registry ?? STAKING_BY_KEY;
+    let links: PositionLink[] | null = null;
     const flags: string[] = [];
     let counterparty: string | null = null;
     let counterpartyType: CounterpartyType = "unknown";
@@ -97,6 +118,13 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
       category = "STAKING_WITHDRAWAL";
       counterparty = "beacon-chain";
       counterpartyType = "contract";
+    } else if (legs.length > 0 && legs.every((l) => movements.some((m) => m.asset === l.asset && m.counterparty === "rebalance"))) {
+      // Uniswap v3: the pool price moved the position between its two tokens.
+      category = "REBALANCE";
+      venue = "Uniswap v3 pool";
+    } else if (unpricedLegs.length === 0 && (links = matchLinks(legs, liabilityLegs, registry, ctx.collects, hash))) {
+      category = linkCategory(links);
+      venue = `${links[0].protocol}`;
     } else if (legs.length === 0 && unpricedLegs.length === 0) {
       // Net-zero movements, or a transaction the wallet sent to itself (often a nonce cancel).
       const toSelf = meta?.from === w && meta.to === w;
@@ -111,9 +139,14 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
     ) {
       category = legs.find((l) => l.asset === WETH_ADDRESS)!.delta > BigInt(0) ? "WRAP" : "UNWRAP";
       venue = "WETH contract";
-    } else if (unpricedLegs.length === 0 && (conversion = matchConversion(legs))) {
+    } else if (unpricedLegs.length === 0 && liabilityLegs.length === 0 && (conversion = matchConversion(legs, registry))) {
       category = "CONVERT";
       venue = `${conversion.token.symbol} contract`;
+      const minted = conversion.direction === "mint";
+      const tokenLeg = legs.find((l) => l.asset === conversion!.token.key)!;
+      const other = legs.find((l) => l !== tokenLeg)!;
+      const abs = (x: bigint) => (x < BigInt(0) ? -x : x);
+      links = [{ kind: "convert", direction: minted ? "in" : "out", asset: other.asset, assetQty: abs(other.delta), position: tokenLeg.asset, positionQty: abs(tokenLeg.delta), interest: BigInt(0), protocol: conversion.token.protocol ?? conversion.token.symbol }];
     } else if (outs.length > 0 && ins.length > 0) {
       category = "SWAP";
       venue = swapVenue(meta, movements, w);
@@ -154,6 +187,8 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
       category,
       legs,
       unpricedLegs,
+      liabilityLegs,
+      links: links ?? undefined,
       gasWei: meta?.gasWei ?? BigInt(0),
       venue,
       counterparty,
@@ -164,6 +199,9 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
     });
   }
 
-  groups.sort((a, b) => a.block - b.block || a.txIndex - b.txIndex);
+  // A Uniswap v3 rebalance re-measures the position just before the liquidity change of its
+  // transaction, so it is booked first (its lots must exist before the change consumes them).
+  const rebalanceFirst = (g: TxGroup) => (g.category === "REBALANCE" && !g.hash.startsWith("period-end") ? 0 : 1);
+  groups.sort((a, b) => a.block - b.block || a.txIndex - b.txIndex || rebalanceFirst(a) - rebalanceFirst(b));
   return groups;
 }

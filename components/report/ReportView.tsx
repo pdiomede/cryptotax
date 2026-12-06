@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { CORE_LABEL } from "@/lib/config/tokens";
 import { downloadCsv, downloadSnapshot, downloadZip, type TableId } from "@/lib/export/csv";
 import { etherscanAddress, etherscanBlock, fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL, VALUATION_LABEL } from "@/lib/labels";
+import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, INTEREST_LABEL, LIABILITIES_LABEL, NET_CLOSING_LABEL, PERIOD_CHANGE_LABEL, POSITION_STATUS_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
-import type { Report } from "@/lib/types";
+import { D } from "@/lib/decimal";
+import type { Report, RollRow } from "@/lib/types";
 import { useScrollSpy } from "@/lib/useScrollSpy";
 import { AddrLink, AssetLabel, Badge, Button, Empty, Flags, Qty, Section, TableWrap, TxLink, Usd, minus, usePaged } from "./ui";
 import { ValueBridge } from "./ValueBridge";
@@ -16,6 +17,7 @@ const NAV = [
   ["balances", "Balances"],
   ["rollforward", "Roll-forward"],
   ["staking", "Staking"],
+  ["positions", "Positions"],
   ["bridge", "Value bridge"],
   ["swaps", "Swaps"],
   ["flows", "External flows"],
@@ -29,7 +31,7 @@ const NAV_IDS = NAV.map(([id]) => id);
 
 /** Sticky menu bar for the report sections; the section being read is highlighted. */
 function SectionMenu() {
-  const { active, lock } = useScrollSpy(NAV_IDS, 100);
+  const { active, lock } = useScrollSpy(NAV_IDS, 60);
   const navRef = useRef<HTMLElement>(null);
 
   // On narrow screens the bar scrolls sideways: keep the active item in view
@@ -105,6 +107,7 @@ export function ReportView({ report }: { report: Report }) {
       <Balances report={report} csv={csv("balances")} csvExposures={csv("exposures", "Exposures CSV", "Download the exposure lines as CSV")} />
       <RollForward report={report} csv={csv("rollforward")} />
       <Staking report={report} csv={csv("staking")} csvConversions={csv("conversions", "Conversions CSV", "Download the linked conversions as CSV")} />
+      <Positions report={report} csv={csv("positions")} csvLiabilities={csv("liabilities", "Liabilities CSV", "Download the tracked liabilities as CSV")} />
       <Section
         id="bridge"
         title="Value bridge (USD)"
@@ -282,10 +285,21 @@ function Kpis({ report }: { report: Report }) {
     ["unresolved", s.unresolvedInflowsUsd],
     ["likely yield (rebase)", s.rebaseUsd],
   ].filter(([, v]) => toNum(v) !== 0);
+  const incomeParts = [
+    ["interest earned", s.interestIncomeUsd, false],
+    ["fees collected", s.feesIncomeUsd, false],
+    ["interest paid", s.interestExpenseUsd, true],
+  ].filter(([, v]) => toNum(v as string) !== 0) as [string, string, boolean][];
+  const netChange = toNum(s.netClosingUsd) - toNum(s.netOpeningUsd);
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <Kpi label={OPENING_VALUE_LABEL} value={fmtUsd(s.openingUsd)} sub={`at ${report.meta.startDate} prices`} />
-      <Kpi label={CLOSING_VALUE_LABEL} value={fmtUsd(s.closingUsd)} sub={`change ${minus(fmtUsd(s.changeUsd, { sign: true }))}`} />
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+      <Kpi label={CLOSING_VALUE_LABEL} value={fmtUsd(s.closingUsd)} sub={`opening ${fmtUsd(s.openingUsd)} at ${report.meta.startDate} prices`} />
+      <Kpi
+        label={`${LIABILITIES_LABEL} at cutoff`}
+        value={fmtUsd(s.liabilitiesClosingUsd)}
+        sub={s.liabilityCount === 0 ? "no debt tokens or borrow positions" : `opening ${fmtUsd(s.liabilitiesOpeningUsd)}, ${s.liabilityCount} ${s.liabilityCount === 1 ? "liability" : "liabilities"}`}
+      />
+      <Kpi label={NET_CLOSING_LABEL} value={fmtUsd(s.netClosingUsd)} sub={`tracked assets minus liabilities, change ${minus(fmtUsd(String(netChange), { sign: true }))}`} />
       <Kpi
         label="Net external flows"
         flow
@@ -296,17 +310,17 @@ function Kpis({ report }: { report: Report }) {
         label={PERIOD_CHANGE_LABEL}
         value={minus(fmtUsd(s.periodChangeUsd, { sign: true }))}
         tone={result === 0 ? undefined : result > 0 ? "pos" : "neg"}
-        sub={`swap results ${minus(fmtUsd(s.realizedUsd, { sign: true }))}, unrealized ${minus(fmtUsd(s.unrealizedUsd, { sign: true }))}`}
+        sub={`swap results ${minus(fmtUsd(s.realizedUsd, { sign: true }))}, unrealized ${minus(fmtUsd(s.unrealizedUsd, { sign: true }))}${incomeParts.map(([k, v, neg]) => `, ${k} ${minus(fmtUsd(neg ? `-${v}` : v, { sign: true }))}`).join("")}`}
       />
-      <Kpi label="Swaps" value={s.swapCount.toLocaleString("en-US")} sub={`volume ${fmtUsd(s.swapVolumeUsd)}`} />
-      <Kpi label="Gas fees" value={fmtUsd(s.gasUsd)} sub={`${fmtQty(s.gasEth)} ETH`} />
-      <Kpi label="Transactions and events" value={s.txCount.toLocaleString("en-US")} sub={`${s.reviewCount} open ${s.reviewCount === 1 ? "question" : "questions"}`} />
       <Kpi
         label="Inflows by evidence"
         flow
         value={fmtUsd(s.inflowsUsd)}
         sub={inflowParts.length === 0 ? "no inflows" : inflowParts.map(([k, v]) => `${k} ${fmtUsd(v)}`).join(", ")}
       />
+      <Kpi label="Swaps" value={s.swapCount.toLocaleString("en-US")} sub={`volume ${fmtUsd(s.swapVolumeUsd)}`} />
+      <Kpi label="Gas fees" value={fmtUsd(s.gasUsd)} sub={`${fmtQty(s.gasEth)} ETH`} />
+      <Kpi label="Transactions and events" value={s.txCount.toLocaleString("en-US")} sub={`${s.reviewCount} open ${s.reviewCount === 1 ? "question" : "questions"}`} />
     </div>
   );
 }
@@ -409,8 +423,12 @@ function Balances({ report, csv, csvExposures }: { report: Report; csv: React.Re
   );
 }
 
+/** Interest and fees, borrows net of repays, and LP rebalances: one column on screen and in the PDF, split in the CSV. */
+const positionNet = (r: RollRow) => new D(r.income).add(r.borrowNet).add(r.rebalance).toFixed();
+
 function RollForward({ report, csv }: { report: Report; csv: React.ReactNode }) {
   const showRebase = report.rollforward.some((r) => toNum(r.rebase) !== 0);
+  const showPos = report.rollforward.some((r) => positionNet(r) !== "0");
   return (
     <Section
       id="rollforward"
@@ -433,6 +451,14 @@ function RollForward({ report, csv }: { report: Report; csv: React.ReactNode }) 
               <th className="r">Wrap/convert</th>
               <th className="r">Gas</th>
               {showRebase && <th className="r">Rebase</th>}
+              {showPos && (
+                <th className="r">
+                  <span className="has-tip">
+                    Lending / LP
+                    <span className="tooltip">Interest and fees earned, borrowed minus repaid, and Uniswap v3 rebalances. Split by column in the CSV.</span>
+                  </span>
+                </th>
+              )}
               <th className="r">Computed closing</th>
               <th className="r">On-chain closing</th>
               <th className="r">Difference</th>
@@ -457,6 +483,7 @@ function RollForward({ report, csv }: { report: Report; csv: React.ReactNode }) 
                   <td className="r"><Qty v={r.wrapNet} sign muted /></td>
                   <td className="r"><Qty v={r.gas} sign muted /></td>
                   {showRebase && <td className="r"><Qty v={r.rebase} sign muted /></td>}
+                  {showPos && <td className="r"><Qty v={positionNet(r)} sign muted /></td>}
                   <td className="r font-medium"><Qty v={r.computedClosing} /></td>
                   <td className="r font-medium"><Qty v={r.onchainClosing} /></td>
                   <td className="r">
@@ -866,6 +893,160 @@ function Staking({ report, csv, csvConversions }: { report: Report; csv: React.R
   );
 }
 
+const shortId = (id: string) => (id.length > 24 ? `${id.slice(0, 18)}...${id.slice(-4)}` : id);
+
+function Positions({ report, csv, csvLiabilities }: { report: Report; csv: React.ReactNode; csvLiabilities: React.ReactNode }) {
+  const rows = report.positions.filter((p) => !p.liability);
+  const liab = report.liabilities;
+  const checked = report.coverage.filter((c) => c.key === "positions_checked");
+  return (
+    <Section
+      id="positions"
+      title="DeFi positions and liabilities"
+      subtitle={`Aave V3, ERC-4626 vaults (incl. MetaMorpho and Morpho Vault V2), Morpho Blue markets and Uniswap v3 liquidity, read on-chain at both blocks. The receipt is the position: its underlying is not counted again. Debt is a liability, never an asset; the value bridge closes on net value.${report.meta.scope === "core" ? " With the core scope they are listed here but not counted in totals." : ""}`}
+      actions={<>{report.positions.length > 0 && csv}{liab.length > 0 && csvLiabilities}</>}
+    >
+      {checked.length > 0 && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 pt-3 pb-3 text-xs text-ink-2 sm:px-5">
+          {checked.map((c) => (
+            <span key={c.subject ?? c.label} className="has-tip inline-flex items-center gap-1.5">
+              {c.label}
+              <Badge tone={c.status === "complete" ? "ok" : c.status === "skipped" ? "neutral" : "warn"}>{c.status}</Badge>
+              <span className="tooltip">{c.detail}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <Empty>No DeFi positions held or moved in this period.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Position</th>
+                <th>Status</th>
+                <th className="r">Start qty</th>
+                <th className="r">Moved in/out</th>
+                <th className="r">Interest / fees</th>
+                <th className="r">Rebalance</th>
+                <th className="r">End qty</th>
+                <th className="r">End value</th>
+                <th>Valuation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((p) => {
+                const income = toNum(p.interestQty) !== 0 ? p.interestQty : p.feesQty;
+                const incomeUsd = toNum(p.interestQty) !== 0 ? p.interestUsd : p.feesUsd;
+                const label = toNum(p.interestQty) !== 0 ? INTEREST_LABEL[p.kind as keyof typeof INTEREST_LABEL] : toNum(p.feesQty) !== 0 ? INTEREST_LABEL.fees : null;
+                return (
+                  <tr key={p.asset}>
+                    <td className="font-medium">
+                      <AssetLabel asset={p.underlying} symbol={p.symbol} />
+                      <div className="text-[11px] font-normal text-ink-2">
+                        {p.protocol}
+                        {p.positionId !== p.asset && <> · <span className="num">{shortId(p.positionId)}</span></>}
+                      </div>
+                    </td>
+                    <td>
+                      <Badge tone={p.closing.status === "unsupported_custody" || p.closing.status === "read_failed" ? "warn" : "neutral"}>{POSITION_STATUS_LABEL[p.closing.status]}</Badge>
+                    </td>
+                    <td className="r"><Qty v={p.opening.qty} muted /></td>
+                    <td className="r"><Qty v={p.flowQty} sign muted /></td>
+                    <td className="r">
+                      <Qty v={income} sign muted />
+                      {label && <div className="text-[11px] text-ink-2">{label}</div>}
+                      {label && <div className="text-[11px]"><Usd v={incomeUsd} sign /></div>}
+                      {p.closing.collectible !== null && toNum(p.closing.collectible) !== 0 && (
+                        <div className="text-[11px] text-ink-2">Uncollected at cutoff <Qty v={p.closing.collectible} /> (not counted)</div>
+                      )}
+                    </td>
+                    <td className="r"><Qty v={p.rebalanceQty} sign muted /></td>
+                    <td className="r">
+                      <Qty v={p.closing.qty} muted />
+                      {p.closing.underlyingQty !== null && p.closing.underlyingQty !== p.closing.qty && (
+                        <div className="text-[11px] text-ink-2"><Qty v={p.closing.underlyingQty} /> {p.underlyingSymbol}</div>
+                      )}
+                      {toNum(p.unexplainedQty) !== 0 && (
+                        <div className="text-[11px] text-neg">Unreconciled <Qty v={p.unexplainedQty} sign /></div>
+                      )}
+                    </td>
+                    <td className="r"><Usd v={p.closing.usd} /></td>
+                    <td>
+                      {p.closing.valuationMethod ? (
+                        <Badge tone={p.closing.valuationMethod === "conversion_estimate" ? "warn" : "neutral"}>{VALUATION_LABEL[p.closing.valuationMethod]}</Badge>
+                      ) : (
+                        <span className="text-ink-2">n/a</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      {liab.length > 0 && (
+        <div className="border-t border-line">
+          <p className="px-4 pt-3 pb-3 text-xs text-ink-2 sm:px-5">
+            <span className="font-medium">{LIABILITIES_LABEL} ({liab.length}).</span> Debt in underlying units, valued at the underlying quote. Borrowed funds are not inflows and repayments are not outflows: they change the liability.
+            {report.meta.scope === "core" && " With the core scope they are listed but not counted."}
+          </p>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Liability</th>
+                  <th className="r">Start</th>
+                  <th className="r">Borrowed</th>
+                  <th className="r">Repaid</th>
+                  <th className="r">Interest</th>
+                  <th className="r">End</th>
+                  <th className="r">Start value</th>
+                  <th className="r">End value</th>
+                  <th className="r">
+                    <span className="has-tip">
+                      Price effect
+                      <span className="tooltip">Effect of the underlying price on the net value: a debt that loses value raises it. Same sign as the value bridge.</span>
+                    </span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {liab.map((x) => (
+                  <tr key={x.asset}>
+                    <td className="font-medium">
+                      <AssetLabel asset={x.underlying} symbol={x.symbol} />
+                      <div className="text-[11px] font-normal text-ink-2">{x.protocol}</div>
+                    </td>
+                    <td className="r"><Qty v={x.openingQty} muted /></td>
+                    <td className="r"><Qty v={x.borrowedQty} muted /></td>
+                    <td className="r"><Qty v={x.repaidQty} muted /></td>
+                    <td className="r">
+                      <Qty v={x.interestQty} muted />
+                      {x.interestEvidence && <div className="text-[11px] text-ink-2">{x.interestEvidence}</div>}
+                    </td>
+                    <td className="r">
+                      <Qty v={x.closingQty} muted />
+                      {(toNum(x.unlinkedQty) !== 0 || toNum(x.unexplainedQty) !== 0) && (
+                        <div className="text-[11px] text-neg">Open question <Qty v={String(toNum(x.unlinkedQty) + toNum(x.unexplainedQty))} sign /></div>
+                      )}
+                    </td>
+                    <td className="r"><Usd v={x.openingUsd} /></td>
+                    <td className="r"><Usd v={x.closingUsd} /></td>
+                    <td className="r"><Usd v={new D(x.priceChangeUsd).neg().toFixed()} sign /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function Tokens({ report, csv, csvUnpriced }: { report: Report; csv: React.ReactNode; csvUnpriced: React.ReactNode }) {
   const excluded = excludedTokensShown(report);
   return (
@@ -1032,7 +1213,7 @@ function Method({ report }: { report: Report }) {
           <div className="mt-4 mb-1.5 font-medium text-ink">Data coverage checks</div>
           <ul className="space-y-1.5">
             {report.coverage.map((c) => (
-              <li key={c.key} className="text-xs">
+              <li key={`${c.key}:${c.label}`} className="text-xs">
                 <Badge tone={c.status === "complete" ? "ok" : "warn"}>{c.status}</Badge> <span className="text-ink">{c.label}</span>
                 <div className="mt-0.5">{c.detail}</div>
               </li>

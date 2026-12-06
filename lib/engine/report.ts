@@ -1,6 +1,6 @@
 import { getAddress, isAddress } from "viem";
-import { STAKING_ASSETS, STAKING_BY_KEY, stakingAssetInfo } from "@/lib/config/staking";
-import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS, isRebasing, tokenPriceId } from "@/lib/config/tokens";
+import { STAKING_BY_KEY, stakingAssetInfo, type StakingAsset } from "@/lib/config/staking";
+import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS, isRebasing, priceIdOf as basePriceIdOf, tokenPriceId } from "@/lib/config/tokens";
 import { VENUES } from "@/lib/config/venues";
 import { D } from "@/lib/decimal";
 import { env, requireEnv } from "@/lib/env";
@@ -13,6 +13,8 @@ import { groupAndClassify } from "./classify";
 import { computeReport, type PriceBook, type PriceQuote } from "./compute";
 import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, type ExcludedToken } from "./discovery";
 import { normalize } from "./normalize";
+import { isDebtLike, splitRegistry } from "./positions";
+import { findPositions } from "./positionsReport";
 import { type StakingRates, withConversionEstimates } from "./staking";
 
 /** An error caused by the request itself (shown to the user as-is). */
@@ -26,6 +28,8 @@ export interface ReportRequest {
 }
 
 const MIN_PRICE_CONFIDENCE = 0.9;
+/** Most candidate tokens checked against the Morpho vault factories. */
+const MAX_VAULT_CHECKS = 300;
 const MAX_COUNTERPARTY_LOOKUPS = 400;
 
 function rpcUrlFrom(endpoint: string): string {
@@ -120,17 +124,44 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
     req.scope === "all" ? await es.tokentxHistory(w, startBlock, startTs < now - 3600, MAX_DISCOVERY_ROWS) : null;
   const discovered = discoverTokens(w, history?.rows ?? [], tokenTransfers);
 
-  // ---------- Prices ----------
+  // ---------- DeFi positions (Aave V3, ERC-4626 vaults, Morpho Blue, Uniswap v3) ----------
   const coreMap = new Map(CORE_ASSETS.map((a) => [a.key, a]));
-  const candidates = [...discovered.entries()]
+  const preCandidates = [...discovered.entries()]
     .filter(([k, d]) => !coreMap.has(k) && !STAKING_BY_KEY.has(k) && isCandidate(d, isRebasing(k, d.meta.symbol)))
     .map(([k]) => k);
+  const found = await findPositions({
+    es,
+    client,
+    wallet: w,
+    startBlock,
+    endBlock,
+    endTs,
+    discovered,
+    vaultCandidates: preCandidates.filter((k) => !discovered.get(k)?.nonStandard).slice(0, MAX_VAULT_CHECKS),
+    cacheHistory: settled,
+    cachePeriod: settled,
+  });
+  const registry = new Map<string, StakingAsset>(STAKING_BY_KEY);
+  for (const e of found.entries) registry.set(e.key, e);
+  coverage.push(...found.coverage);
+  if (found.movements.length > 0) {
+    n.movements.push(...found.movements);
+    n.movements.sort((a, b) => a.block - b.block || a.txIndex - b.txIndex);
+  }
+  // A token that looks like a debt token and is not a verified Aave V3 one is kept out of the assets.
+  const debtLike = new Set(preCandidates.filter((k) => isDebtLike(registry, k, discovered.get(k)!.meta)));
+
+  // ---------- Prices ----------
+  const candidates = preCandidates.filter((k) => !registry.has(k) && !debtLike.has(k));
   coverage.push(discoveryCoverage(history && { rows: history.rows.length, complete: history.complete, error: history.error }, candidates.length));
-  const priceIdOf = (k: string) => coreMap.get(k)?.priceId ?? tokenPriceId(k);
-  // Staking and savings tokens are always read (both scopes); the underlying is priced too, for estimates.
-  const underlyingChain = (k: string): string[] => {
-    const st = STAKING_BY_KEY.get(k);
-    return st ? [st.underlying, ...underlyingChain(st.underlying)] : [];
+  const priceIdOf = (k: string): string => {
+    const st = registry.get(k);
+    return st ? stakingAssetInfo(st).priceId : basePriceIdOf(k);
+  };
+  // Staking tokens and positions are always read (both scopes); the underlying is priced too, for estimates.
+  const underlyingChain = (k: string, depth = 0): string[] => {
+    const st = registry.get(k);
+    return st && depth < 4 ? [st.underlying, ...underlyingChain(st.underlying, depth + 1)] : [];
   };
 
   const requests = new Map<string, Set<number>>();
@@ -139,7 +170,7 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
     if (!requests.has(id)) requests.set(id, new Set());
     requests.get(id)!.add(bucket(ts));
   };
-  for (const k of [...coreMap.keys(), ...candidates, ...STAKING_BY_KEY.keys()]) {
+  for (const k of [...coreMap.keys(), ...candidates, ...registry.keys()]) {
     for (const x of [k, ...underlyingChain(k)]) {
       want(x, startTs);
       want(x, endTs);
@@ -159,23 +190,30 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   });
   const universe = new Map<string, AssetInfo>(coreMap);
   for (const a of split.assets) universe.set(a.key, a);
-  for (const st of STAKING_ASSETS) universe.set(st.key, stakingAssetInfo(st));
   const unpriced: Map<string, ExcludedToken> = split.excluded;
+  for (const k of debtLike) {
+    const d = discovered.get(k)!;
+    unpriced.set(k, { ...d.meta, exclusionReason: "unsupported" });
+  }
+  // Liabilities are tracked on their own and never enter the assets.
+  const liabAssets = splitRegistry(registry, universe);
   const market = (asset: string, ts: number): PriceQuote | null => {
-    const a = universe.get(asset);
-    if (!a) return null;
-    const p = priceMap.get(a.priceId)?.get(bucket(ts));
+    // The underlying of a position may sit outside the universe (it is priced for the estimate anyway).
+    const id = universe.get(asset)?.priceId ?? priceIdOf(asset);
+    const p = priceMap.get(id)?.get(bucket(ts));
     return p ? { price: new D(p.price), ts: p.ts, confidence: p.confidence } : null;
   };
 
   // ---------- Exact balances at both boundaries ----------
-  const assetList = [...universe.values()];
+  // Synthetic positions (Morpho, Uniswap) have no balanceOf: their quantities come from the protocol reads.
+  const readable = (a: AssetInfo) => a.key === ETH_KEY || !!a.address;
+  const assetList = [...universe.values(), ...liabAssets.values()].filter(readable);
   const [openRead, closeRead] = await Promise.all([
     balancesAt(client, wallet as `0x${string}`, assetList, startBlock),
     balancesAt(client, wallet as `0x${string}`, assetList, endBlock),
   ]);
-  const opening = openRead.balances;
-  const closing = closeRead.balances;
+  const opening = { ...openRead.balances, ...found.opening };
+  const closing = { ...closeRead.balances, ...found.closing };
   const unreadNotes: string[] = [];
   const unsupported = new Set<string>();
   for (const [read, block] of [[openRead, startBlock], [closeRead, endBlock]] as const) {
@@ -208,8 +246,11 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   }
   // ---------- Conversion rates of the staking and savings tokens held or moved ----------
   const movedAssets = new Set(n.movements.map((m) => m.asset));
-  const activeStaking = STAKING_ASSETS.filter(
-    (st) => universe.has(st.key) && ((opening[st.key] ?? BigInt(0)) !== BigInt(0) || (closing[st.key] ?? BigInt(0)) !== BigInt(0) || movedAssets.has(st.key)),
+  const activeStaking = [...registry.values()].filter(
+    (st) =>
+      !st.synthetic &&
+      (universe.has(st.key) || liabAssets.has(st.key)) &&
+      ((opening[st.key] ?? BigInt(0)) !== BigInt(0) || (closing[st.key] ?? BigInt(0)) !== BigInt(0) || movedAssets.has(st.key)),
   );
   const [openRates, closeRates] = await Promise.all([
     stakingReadsAt(client, wallet as `0x${string}`, activeStaking, startBlock),
@@ -225,7 +266,8 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
       },
     ]),
   );
-  const quote = withConversionEstimates(market, stakingRates, { startTs, endTs }, MIN_PRICE_CONFIDENCE);
+  for (const [k, r] of found.rates) stakingRates.set(k, r);
+  const quote = withConversionEstimates(market, stakingRates, { startTs, endTs }, MIN_PRICE_CONFIDENCE, registry);
   const prices: PriceBook = { at: (asset, ts) => quote(asset, ts)?.price ?? null, quote };
 
   coverage.push({
@@ -240,7 +282,9 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   // ---------- Counterparty type (EOA vs contract) for one-way flows ----------
   const universeKeys = new Set(universe.keys());
   const symbolOf = (k: string) => universe.get(k)?.symbol ?? n.tokens.get(k)?.symbol ?? "?";
-  const draft = groupAndClassify(n, { wallet: w, universe: universeKeys, symbolOf, counterpartyType: () => "unknown" });
+  const liabilityKeys = new Set(liabAssets.keys());
+  const classifyCtx = { wallet: w, universe: universeKeys, symbolOf, registry, liabilities: liabilityKeys, collects: found.collects };
+  const draft = groupAndClassify(n, { ...classifyCtx, counterpartyType: () => "unknown" });
   const lookup = new Set<string>();
   for (const g of draft) {
     if (g.category !== "TRANSFER_IN" && g.category !== "TRANSFER_OUT") continue;
@@ -268,7 +312,7 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
     return "unknown";
   };
 
-  const groups = groupAndClassify(n, { wallet: w, universe: universeKeys, symbolOf, counterpartyType });
+  const groups = groupAndClassify(n, { ...classifyCtx, counterpartyType });
 
   return computeReport({
     scope: req.scope,
@@ -297,6 +341,13 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
     counterpartyType,
     coverage,
     stakingRates,
+    registry,
+    liabilities: {
+      assets: liabAssets,
+      opening: Object.fromEntries([...liabAssets.keys()].map((k) => [k, opening[k] ?? BigInt(0)])),
+      closing: Object.fromEntries([...liabAssets.keys()].map((k) => [k, closing[k] ?? BigInt(0)])),
+    },
+    positionStatus: found.status,
   });
 }
 

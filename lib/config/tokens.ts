@@ -204,3 +204,8 @@ export function isRebasing(address: string, symbol: string): boolean {
 export function tokenPriceId(address: string): string {
   return `ethereum:${address.toLowerCase()}`;
 }
+
+/** DefiLlama id of any asset key: the core asset's own id, otherwise the token address id. */
+export function priceIdOf(key: string): string {
+  return CORE_ASSETS.find((a) => a.key === key)?.priceId ?? tokenPriceId(key);
+}

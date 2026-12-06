@@ -10,6 +10,8 @@ export interface ExportFacts {
   closingCents?: number;
   netExternalCents?: number;
   periodChangeCents?: number;
+  liabilitiesCents?: number;
+  netClosingCents?: number;
 }
 
 /** "$51.07", "-$12.47", "+<$0.01" or a plain decimal string to cents. */
@@ -35,10 +37,14 @@ export function pdfFacts(text: string): ExportFacts {
     const m = text.match(new RegExp(`(?:^|\\n)${words(label)}\\n([+\\-]?<?\\$[\\d,.]+)`));
     return m ? cents(m[1]) : undefined;
   };
-  f.openingCents = value("Value of tracked assets at opening") ?? value("Opening value");
+  // Schema 5 shows the opening value under the cutoff headline ("opening $X at <date> prices").
+  const sub = text.match(/Value\s+of\s+tracked\s+assets\s+at\s+cutoff\n[^\n]+\nopening\s+(<?\$[\d,.]+)\s+at/);
+  f.openingCents = value("Value of tracked assets at opening") ?? value("Opening value") ?? (sub ? cents(sub[1]) : undefined);
   f.closingCents = value("Value of tracked assets at cutoff") ?? value("Closing value");
   f.netExternalCents = value("Net external flows");
   f.periodChangeCents = value(PERIOD_CHANGE_LABEL) ?? value("Investment result");
+  f.liabilitiesCents = value("Tracked liabilities at cutoff");
+  f.netClosingCents = value("Net value at cutoff");
   return f;
 }
 
@@ -65,6 +71,8 @@ export function csvFacts(summaryCsv: string): ExportFacts {
   f.closingCents = num("tracked_assets_cutoff_usd", "closing_usd", "Closing value USD");
   f.netExternalCents = num("net_external_flows_usd", "Net external flows USD (incl. swaps with tokens outside scope)");
   f.periodChangeCents = num("period_value_change_usd", "Investment result USD (change minus net external flows)");
+  f.liabilitiesCents = num("tracked_liabilities_cutoff_usd");
+  f.netClosingCents = num("net_value_cutoff_usd");
   return f;
 }
 

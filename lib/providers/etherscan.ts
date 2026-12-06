@@ -1,6 +1,8 @@
 import type {
   EsBeaconWithdrawal,
   EsInternalTx,
+  EsLog,
+  EsNftTx,
   EsNormalTx,
   EsTokenTx,
 } from "@/lib/types";
@@ -109,6 +111,7 @@ export class Etherscan {
     cache: boolean,
     out: T[] = [],
     maxRows = Infinity,
+    extra: Record<string, string> = {},
   ): Promise<T[]> {
     let from = startBlock;
     for (;;) {
@@ -118,6 +121,7 @@ export class Etherscan {
           module: "account",
           action,
           address,
+          ...extra,
           startblock: from,
           endblock: endBlock,
           page: 1,
@@ -168,6 +172,36 @@ export class Etherscan {
       return { rows, complete: true, error: null };
     } catch (err) {
       return { rows, complete: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** ERC-721 transfers of one collection (the Uniswap v3 position manager) to or from the wallet. */
+  tokennfttx(address: string, contract: string, startBlock: number, endBlock: number, cache: boolean) {
+    return this.list<EsNftTx>("tokennfttx", address, startBlock, endBlock, cache, [], Infinity, { contractaddress: contract });
+  }
+
+  /**
+   * Event logs of one contract with topic filters (e.g. { topic2: <wallet> }), paged by
+   * block window like the account lists. Etherscan returns at most 1,000 logs per call.
+   */
+  async logs(contract: string, topics: Partial<Record<"topic0" | "topic1" | "topic2" | "topic3", string>>, startBlock: number, endBlock: number, cache: boolean): Promise<EsLog[]> {
+    const out: EsLog[] = [];
+    const LOG_PAGE = 1000;
+    let from = startBlock;
+    for (;;) {
+      const rows = await this.call<EsLog[]>(
+        { module: "logs", action: "getLogs", address: contract, ...topics, fromBlock: from, toBlock: endBlock, page: 1, offset: LOG_PAGE },
+        { cache },
+      );
+      if (!Array.isArray(rows)) throw new EtherscanError("Etherscan getLogs returned an unexpected result");
+      if (rows.length < LOG_PAGE) {
+        out.push(...rows);
+        return out;
+      }
+      const lastBlock = Number(rows[rows.length - 1].blockNumber);
+      if (lastBlock === from) throw new EtherscanError(`More than ${LOG_PAGE} logs in block ${from}; cannot paginate.`);
+      out.push(...rows.filter((r) => Number(r.blockNumber) < lastBlock));
+      from = lastBlock;
     }
   }
 

@@ -17,6 +17,7 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
 - **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
 - **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence, rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.
+- **DeFi positions**: Aave V3 supply and borrow, ERC-4626 vaults (incl. MetaMorpho and Morpho Vault V2), Morpho Blue markets and Uniswap v3 liquidity, read at both blocks. The receipt is the position (never counted twice), interest and fees need evidence, debt is a liability, and the headline is the net value.
 - **Exports**: a JSON snapshot, CSV per table or a ZIP bundle with a manifest, and a PDF. All carry the same report ID.
 
 ## Setup
@@ -49,7 +50,7 @@ The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter
 
 Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
 
-CSV bundle (schema v4), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+CSV bundle (schema v5), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
 
 | File | One row per |
 |---|---|
@@ -57,9 +58,12 @@ CSV bundle (schema v4), one grain per file. USD is kept at full precision; signe
 | `balances.csv`, `exposures.csv`, `rollforward.csv` | asset, exposure group, asset |
 | `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas, rebase or rate>`), `movement_type`, valuation method, price source and time, basis source, classification status, exclusion reason |
 | `staking.csv`, `conversions.csv` | staking or savings token (facts at both blocks), linked conversion (both event ids) |
+| `positions.csv`, `liabilities.csv` | DeFi position per block (opening, closing), liability (borrowed, repaid, interest, price effect) |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
 | `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
 | `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
+
+Changed in schema v5: `positions.csv` and `liabilities.csv`; tracked liabilities, net value, interest and fees in `summary.csv`; `income`, `borrow_net` and `rebalance` in `rollforward.csv`; movement types interest, fees, borrow, repay and rebalance; a `positions_checked` coverage check per protocol (with `subject` in the manifest).
 
 Changed in schema v4: `staking.csv` and `conversions.csv`; `movement_type` (transfer, rebase, conversion, rate_change), `valuation_method`, `conversion_rate` and `underlying_qty` in `ledger.csv` and `balances.csv`; staking rows in `balances.csv` with `group` and `counted_in_totals`; `wrap_unwrap` renamed `wrap_convert`; a `conversion_rates` coverage check.
 
@@ -97,11 +101,13 @@ The app saves API responses for past data in `.cache/` (project folder, git-igno
 3. Each transaction is classified from the wallet's net change per asset: swap, wrap, conversion, transfer, contract flow, staking withdrawal, failed.
 4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH and linked conversions (for example stETH to wstETH) are not disposals: the lots carry over.
 5. Staking and savings tokens use their market quote; if it is missing or unreliable, the underlying price times the rate, labeled "Estimate from conversion rate".
-6. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
-7. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
+6. DeFi positions are linked by the protocol's mint, burn or event in the same transaction. Aave and Morpho positions are valued at the underlying quote; interest counts only when the index or shares back it. Borrowed funds change the liability, not the external flows.
+7. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
+8. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
 
 ```
-Period value change after external and scope flows = Value of tracked assets at cutoff - Value of tracked assets at opening - Net external flows
+Net value = Value of tracked assets - Tracked liabilities
+Period value change after external and scope flows = Net value at cutoff - Net value at opening - Net external flows
 ```
 
 ## Test
@@ -118,3 +124,4 @@ pnpm test
 - No cost basis before the start date: opening balances use the start-date price (period basis), and swaps that use them say so. No NFTs.
 - FIFO only, USD only. Staking withdrawals are split by amount; the validator's status is not checked.
 - Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a deposit through a router and an sUSDe cooldown (burn, then unstake from the silo) stay swaps or contract flows.
+- Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. A position NFT held by a staking or lending contract is listed as unsupported custody, not counted. Up to 40 Uniswap v3 positions per report.

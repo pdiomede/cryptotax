@@ -21,8 +21,10 @@ export function Section({
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  // Scrolled into view just below the sticky menu bar (42px) with a 10px margin that falls
+  // inside the 20px gap between sections, so none of the previous section shows above it.
   return (
-    <section id={id} className="scroll-mt-20 rounded-xl border border-line bg-surface">
+    <section id={id} className="scroll-mt-[52px] rounded-xl border border-line bg-surface">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3 sm:px-5">
         <div className="min-w-0">
           <h2 className={`text-[15px] font-semibold ${flow ? "text-flow" : ""}`}>{title}</h2>

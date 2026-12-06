@@ -71,6 +71,29 @@ export interface EsTokenTx {
   transactionIndex: string;
 }
 
+export interface EsNftTx {
+  blockNumber: string;
+  timeStamp: string;
+  hash: string;
+  from: string;
+  to: string;
+  contractAddress: string;
+  tokenID: string;
+  transactionIndex: string;
+}
+
+/** Etherscan getLogs row. Numbers are hex strings. */
+export interface EsLog {
+  address: string;
+  topics: string[];
+  data: string;
+  blockNumber: string;
+  timeStamp: string;
+  logIndex: string;
+  transactionHash: string;
+  transactionIndex: string;
+}
+
 export interface EsBeaconWithdrawal {
   withdrawalIndex: string;
   validatorIndex: string;
@@ -90,7 +113,7 @@ export interface RawWalletData {
 
 // ---------- Normalized ----------
 
-export type MovementSource = "tx" | "internal" | "erc20" | "weth" | "beacon";
+export type MovementSource = "tx" | "internal" | "erc20" | "weth" | "beacon" | "position";
 
 /** One change to the wallet's balance of one asset, signed from the wallet's view. */
 export interface Movement {
@@ -143,6 +166,14 @@ export type Category =
   | "UNWRAP"
   /** Mint or burn against a verified staking or savings contract (same underlying). */
   | "CONVERT"
+  /** Borrow from a verified lending market: the asset comes in, the liability rises. */
+  | "BORROW"
+  /** Repayment to a verified lending market: the asset goes out, the liability falls. */
+  | "REPAY"
+  /** Several linked position changes in one transaction (e.g. supply collateral and borrow), or fees collected. */
+  | "POSITION"
+  /** Uniswap v3: the pool price moved the position between its two tokens. */
+  | "REBALANCE"
   | "TRANSFER_IN"
   | "TRANSFER_OUT"
   | "INFLOW_CONTRACT"
@@ -162,6 +193,23 @@ export interface Leg {
   counterparty: string;
 }
 
+/**
+ * A leg pair matched against a verified protocol. convert: asset into a position (in) or back
+ * (out); borrow and repay: an asset against a liability; fees: income collected from a position.
+ * `interest` is income (supply) or expense (debt) realized inside the transaction, in raw units
+ * of the position, so the legs always add up exactly.
+ */
+export interface PositionLink {
+  kind: "convert" | "borrow" | "repay" | "fees";
+  direction: "in" | "out";
+  asset: string;
+  assetQty: bigint;
+  position: string;
+  positionQty: bigint;
+  interest: bigint;
+  protocol: string;
+}
+
 export interface TxGroup {
   hash: string;
   block: number;
@@ -172,6 +220,10 @@ export interface TxGroup {
   legs: Leg[];
   /** Net legs for tokens outside the universe (unpriced / spam). */
   unpricedLegs: Leg[];
+  /** Net legs of debt tokens and borrow positions (liabilities, never assets). */
+  liabilityLegs?: Leg[];
+  /** Verified protocol links that explain every leg (set for CONVERT, BORROW, REPAY, POSITION, REBALANCE). */
+  links?: PositionLink[];
   gasWei: bigint;
   venue: string | null;
   counterparty: string | null;
@@ -229,6 +281,7 @@ export type CoverageKey =
   | "prices"
   | "unpriced_tokens"
   | "conversion_rates"
+  | "positions_checked"
   | "reconciliation";
 
 export interface CoverageCheck {
@@ -241,6 +294,8 @@ export interface CoverageCheck {
   count: number | null;
   /** Human-readable data notes shown on screen and in the PDF. */
   messages: string[];
+  /** positions_checked: which position type (aave_v3, erc4626_vaults, morpho_blue, uniswap_v3). */
+  subject?: string;
 }
 
 /** Where the cost basis of a disposal came from. */
@@ -259,10 +314,10 @@ export type ExclusionReason = "none" | "out_of_scope" | "unpriced" | "unsupporte
 export type InflowEvidence = "transfer" | "likely_staking_rewards" | "returned_principal" | "unresolved";
 
 /** How a staking or savings token was valued: its own market quote, or underlying x conversion rate. */
-export type ValuationMethod = "market_quote" | "conversion_estimate";
+export type ValuationMethod = "market_quote" | "conversion_estimate" | "underlying_quote";
 
 /** What moved a quantity: transfers (incl. swaps and gas), a rebase, a linked conversion, or a change in what a share is worth. */
-export type MovementType = "transfer" | "rebase" | "conversion" | "rate_change";
+export type MovementType = "transfer" | "rebase" | "conversion" | "rate_change" | "interest" | "fees" | "borrow" | "repay" | "rebalance";
 
 export interface Summary {
   openingUsd: Num;
@@ -290,6 +345,19 @@ export interface Summary {
   swapVolumeUsd: Num;
   txCount: number;
   reviewCount: number;
+  /** Debt tokens and borrow positions in scope, valued at the underlying quote. */
+  liabilitiesOpeningUsd: Num;
+  liabilitiesClosingUsd: Num;
+  /** Value of tracked assets minus tracked liabilities. */
+  netOpeningUsd: Num;
+  netClosingUsd: Num;
+  /** Interest earned on supplied positions (Aave, Morpho) and fees collected (Uniswap v3). */
+  interestIncomeUsd: Num;
+  feesIncomeUsd: Num;
+  /** Interest accrued on borrowed positions. */
+  interestExpenseUsd: Num;
+  positionCount: number;
+  liabilityCount: number;
   reconciled: boolean;
   /** Tracked assets (roll-forward rows) whose computed and on-chain closing match. */
   assetsReconciled: number;
@@ -336,6 +404,12 @@ export interface RollRow {
   wrapNet: Num;
   gas: Num;
   rebase: Num;
+  /** Interest realized inside transactions and fees collected (added at market value). */
+  income: Num;
+  /** Borrowed in minus repaid out (assets only). */
+  borrowNet: Num;
+  /** Uniswap v3: movement between the two tokens of a position. */
+  rebalance: Num;
   computedClosing: Num;
   onchainClosing: Num;
   difference: Num;
@@ -587,6 +661,82 @@ export interface ConversionRow {
   flags: string[];
 }
 
+export type PositionStatus = "held" | "not_held" | "unsupported_custody" | "read_failed";
+
+/** One block's facts for a position (vault share, aToken, Morpho market side, Uniswap side). */
+export interface PositionFacts {
+  qty: Num;
+  /** Quantity in underlying units (vaults: qty x rate; the others are already in underlying units). */
+  underlyingQty: Num | null;
+  shares: Num | null;
+  conversionRate: Num | null;
+  priceUsd: Num | null;
+  usd: Num | null;
+  valuationMethod: ValuationMethod | null;
+  status: PositionStatus;
+  /** Uniswap v3: fees and owed tokens collectible at the block, verified by a static collect (or tokensOwed). */
+  collectible: Num | null;
+  collectibleSource: "static_collect" | "tokens_owed" | null;
+}
+
+export interface PositionRow {
+  asset: string;
+  assetId: string;
+  symbol: string;
+  name: string;
+  protocol: string;
+  kind: string;
+  positionId: string;
+  underlying: string;
+  underlyingSymbol: string;
+  liability: boolean;
+  inScope: boolean;
+  opening: PositionFacts;
+  closing: PositionFacts;
+  /** Quantity moved by transfers and linked conversions, borrows or repays. */
+  flowQty: Num;
+  /** Interest (income on supply, expense on debt) over the period, with its USD value. */
+  interestQty: Num;
+  interestUsd: Num | null;
+  interestEvidence: string | null;
+  /** Uniswap v3: fees collected in the period and the rebalance between the two tokens. */
+  feesQty: Num;
+  feesUsd: Num | null;
+  rebalanceQty: Num;
+  unexplainedQty: Num;
+}
+
+/** One liability (debt token or borrow position) over the period, in underlying units. */
+export interface LiabilityRow {
+  asset: string;
+  assetId: string;
+  symbol: string;
+  protocol: string;
+  underlying: string;
+  underlyingSymbol: string;
+  inScope: boolean;
+  openingQty: Num;
+  openingPrice: Num | null;
+  openingUsd: Num | null;
+  closingQty: Num;
+  closingPrice: Num | null;
+  closingUsd: Num | null;
+  borrowedQty: Num;
+  borrowedUsd: Num;
+  repaidQty: Num;
+  repaidUsd: Num;
+  interestQty: Num;
+  interestUsd: Num;
+  interestEvidence: string | null;
+  /** Debt changes with no matching asset leg (e.g. a liquidation): open questions. */
+  unlinkedQty: Num;
+  unlinkedUsd: Num;
+  unexplainedQty: Num;
+  unexplainedUsd: Num;
+  /** Closing minus opening minus borrows plus repays minus interest and other changes: the price effect. */
+  priceChangeUsd: Num;
+}
+
 export interface Report {
   meta: ReportMeta;
   summary: Summary;
@@ -607,5 +757,8 @@ export interface Report {
   /** Staking and savings tokens held or moved, both in and out of scope. */
   staking: StakingRow[];
   conversions: ConversionRow[];
+  /** DeFi positions (vaults, Aave, Morpho, Uniswap v3), liabilities included. */
+  positions: PositionRow[];
+  liabilities: LiabilityRow[];
   coverage: CoverageCheck[];
 }

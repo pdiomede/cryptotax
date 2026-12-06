@@ -22,6 +22,12 @@ All notable changes to this project are documented in this file. One version per
 - Linked conversions (stake, wrap, deposit, redeem) that carry the FIFO basis with no swap result, each with an open question.
 - Valuation method per token: market quote, or "Estimate from conversion rate" when the quote is missing or unreliable.
 - `staking.csv`, `conversions.csv` and `movement_type`, `valuation_method`, `conversion_rate`, `underlying_qty` columns (CSV schema v4).
+- DeFi positions (verified addresses): Aave V3 supply and borrow, ERC-4626 vaults (allowlist plus MetaMorpho and Morpho Vault V2 from their factories), Morpho Blue markets (supply, collateral, borrow) and Uniswap v3 liquidity.
+- Receipts (aToken, vault share, market position, LP side) counted once; mapped to the underlying only in exposures.
+- Interest on supplied positions and on debt backed by share evidence; Uniswap v3 fees only when verified, uncollected fees shown but not counted.
+- Liabilities: borrows and repays change the debt, not external flows; debt tokens are never assets.
+- Headlines "Value of tracked assets", "Tracked liabilities" and "Net value"; the bridge closes on net value.
+- DeFi positions and liabilities section on screen and in the PDF; `positions.csv`, `liabilities.csv`, `positions_checked` coverage per protocol, staked NFTs flagged as unsupported custody (CSV schema v5).
 - CSV (per table or ZIP) and PDF exports.
 - Report ID on screen, every PDF page and every CSV file; JSON snapshot download, also in the ZIP.
 - Effective cutoff, block hashes and a "Partial period" header for periods that end today.
@@ -55,11 +61,15 @@ All notable changes to this project are documented in this file. One version per
 - Headline values renamed "Value of tracked assets at opening" and "at cutoff"; CSV schema v3.
 - Excluded tokens shown as a table with reason and quantities; tokens without artwork get a letter icon in the PDF too.
 - Roll-forward column "Wrap/unwrap" renamed "Wrap/convert"; the all priced tokens tooltip lists the staking and savings tokens.
+- sUSDS and sUSDe moved under the ERC-4626 vault allowlist, with sDAI added.
+- Roll-forward gets a "Lending / LP" column (interest, fees, borrow net, rebalance; split in the CSV).
+- Tiny quantities in the PDF use exponent form so they fit their column.
 
 ### Fixed
 
 - Light border around the header logo in dark mode (logo now has transparent corners).
 - Clicking Method in the menu bar now shows its title instead of stopping short.
+- Clicking a menu bar item now shows only that section, with no part of the previous one under the bar.
 - Reports starting on 2015-07-30 (before block 1) no longer fail.
 - API rejects impossible dates (like 2025-02-30) and future end dates instead of shifting them.
 - A failed build no longer leaves the previous report and its exports on screen.
@@ -75,3 +85,5 @@ All notable changes to this project are documented in this file. One version per
 - Zero-value and spoofed spam transfers no longer count as activity or as negative quantities.
 - Other tokens without a price at a boundary show n/a instead of $0.00.
 - A stETH balance change without share evidence is no longer booked as yield: it stays an unreconciled difference with an open question.
+- Aave and Morpho deposits, withdrawals, borrows and repays are no longer swaps or provisional contract flows.
+- Debt tokens of unverified lending markets are excluded as unsupported instead of counted as assets.

@@ -1,7 +1,7 @@
-import { STAKING_ASSETS, STAKING_BY_KEY } from "@/lib/config/staking";
+import { LST_ASSETS, STAKING_BY_KEY, UNDERLYING_VALUED, kindOf, type Registry, type StakingAsset } from "@/lib/config/staking";
 import { CORE_ASSETS, ETH_KEY, EXPOSURE_GROUPS, STABLE_SYMBOLS, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { D, type Dec, ZERO, fromRaw, str, sum } from "@/lib/decimal";
-import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, ESTIMATE_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
+import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, ESTIMATE_LABEL, INTEREST_LABEL, NET_CLOSING_LABEL, NET_OPENING_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
 import { fmtDate, fmtDateIso, fmtQty, shortAddr } from "@/lib/format";
 import { SCHEMA_VERSION, computeReportId } from "@/lib/snapshot";
 import { type ConsumeResult, LotBook } from "./lots";
@@ -21,6 +21,11 @@ import type {
   FeeRow,
   InflowEvidence,
   LedgerRow,
+  LiabilityRow,
+  PositionFacts,
+  PositionLink,
+  PositionRow,
+  PositionStatus,
   MovementType,
   OtherTokenRow,
   Report,
@@ -74,6 +79,18 @@ export interface ComputeInput {
   coverage?: CoverageCheck[];
   /** Conversion rates (and shares) of the staking and savings tokens at both blocks. */
   stakingRates?: Map<string, StakingRates>;
+  /** Staking tokens and DeFi positions (default: the static staking registry). */
+  registry?: Registry;
+  /** Liabilities (debt tokens, borrow positions): their info and raw balances at both blocks. */
+  liabilities?: { assets: Map<string, AssetInfo>; opening: Record<string, bigint>; closing: Record<string, bigint> };
+  /** Extra facts per position key and boundary: status (custody, failed read) and Uniswap collectible amounts. */
+  positionStatus?: Map<string, { opening: PositionExtra; closing: PositionExtra }>;
+}
+
+export interface PositionExtra {
+  status: PositionStatus;
+  collectible?: bigint | null;
+  collectibleSource?: "static_collect" | "tokens_owed" | null;
 }
 
 type Bucket =
@@ -85,9 +102,14 @@ type Bucket =
   | "swapOut"
   | "wrapNet"
   | "gas"
-  | "rebase";
+  | "rebase"
+  | "income"
+  | "borrowNet"
+  | "rebalance";
 
-const BUCKETS: Bucket[] = ["transfersIn", "transfersOut", "contractIn", "contractOut", "swapIn", "swapOut", "wrapNet", "gas", "rebase"];
+const BUCKETS: Bucket[] = ["transfersIn", "transfersOut", "contractIn", "contractOut", "swapIn", "swapOut", "wrapNet", "gas", "rebase", "income", "borrowNet", "rebalance"];
+
+type Role = "in" | "out" | "gas" | "rebase" | "rate" | "income" | "interest" | "borrow" | "repay" | "rebalance";
 
 /** Quantities this small are share rounding dust (stETH loses 1-2 wei per transfer). */
 const DUST = new D("0.000000000001");
@@ -97,7 +119,7 @@ const abs = (x: bigint) => (x < BigInt(0) ? -x : x);
 /** A full beacon withdrawal returns the 32 ETH stake; anything smaller is a partial (rewards) sweep. */
 const FULL_WITHDRAWAL_ETH = new D(32);
 
-export const eventId = (hash: string, asset: string, role: "in" | "out" | "gas" | "rebase" | "rate") => `${hash || "period"}:${asset}:${role}`;
+export const eventId = (hash: string, asset: string, role: Role) => `${hash || "period"}:${asset}:${role}`;
 
 export function methodNotes(scope: Scope): string[] {
   return [
@@ -114,12 +136,16 @@ export function methodNotes(scope: Scope): string[] {
     "Swap result = USD value of what was received minus the FIFO cost basis of what was sold.",
     "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
     "Gas is reported at fair market value when paid; ETH spent on gas leaves the FIFO lots at cost.",
-    `Staking and savings tokens (${STAKING_ASSETS.map((x) => x.symbol).join(", ")}) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.`,
+    `Staking and savings tokens (${LST_ASSETS.map((x) => x.symbol).join(", ")}, plus the allowlisted ERC-4626 vaults) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.`,
     `Valuation of staking and savings tokens: their own market quote; when it is missing or its confidence is under 0.9, underlying price x conversion rate, labelled "${ESTIMATE_LABEL}". In-period movements use the nearest boundary rate.`,
     "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
     "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
     "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the FIFO lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
-    "Other rebasing tokens (aTokens and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
+    "DeFi positions (Aave V3, allowlisted ERC-4626 vaults incl. MetaMorpho, Morpho Blue markets, Uniswap v3 liquidity) are read on-chain at both blocks. The receipt (aToken, vault share, market position, LP side) is the position: its underlying is not counted again, and it maps to the underlying only in the exposure groups.",
+    "Supply, withdraw, deposit and redeem are linked by the protocol's mint, burn or event in the same transaction and carry the cost basis. Interest on a supplied position is the growth backed by share evidence (aToken scaled balance x index, Morpho supply shares) and enters the lots at market value. Unmatched contract flows stay provisional.",
+    "Borrowed funds are not external inflows and repayments are not external outflows: they change the liability. Debt tokens are never assets. Liabilities are valued at the underlying quote; their growth backed by the debt index or borrow shares is interest expense, the rest is a price effect. The value bridge closes on the net value (tracked assets minus tracked liabilities).",
+    "Uniswap v3: amounts come from positions() and the pool's slot0 with the standard liquidity math. Fees count only when verified (a Collect event beyond the principal removed; uncollected fees from a static collect call are shown but not counted). An NFT held by a staking or lending contract is unsupported custody.",
+    "Other rebasing tokens (other lending markets and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
     "USD prices come from DefiLlama at the transaction time (5 minute buckets); the CSV files give the time of each price point used. Stablecoins use their market price, so depegs show up.",
     "Amounts are kept at full precision. Displayed figures are rounded after summing, so rows may not add up to the cent. The CSV files and the JSON snapshot keep full precision.",
     "This report is an analytical aid, not tax advice. The treatment of each category depends on your jurisdiction.",
@@ -151,8 +177,12 @@ export function computeReport(input: ComputeInput): Report {
   const { startTs, endTs } = input.meta;
   const requestedEndTs = input.meta.requestedEndTs ?? endTs;
 
-  const info = (k: string) => assets.get(k)!;
-  const inScope = (k: string) => (scope === "all" ? assets.has(k) : assets.get(k)?.core === true);
+  const registry = input.registry ?? STAKING_BY_KEY;
+  const liab = input.liabilities ?? { assets: new Map<string, AssetInfo>(), opening: {}, closing: {} };
+  const isLiability = (k: string) => liab.assets.has(k);
+  const info = (k: string) => assets.get(k) ?? liab.assets.get(k)!;
+  // Liabilities count only in the all-tokens scope, like the positions they finance.
+  const inScope = (k: string) => (isLiability(k) ? scope === "all" : scope === "all" ? assets.has(k) : assets.get(k)?.core === true);
   const qty = (k: string, raw: bigint) => fromRaw(raw, info(k).decimals);
 
   // Prices: every lookup that values a nonzero amount in scope is counted, and misses are kept.
@@ -227,8 +257,8 @@ export function computeReport(input: ComputeInput): Report {
   const addTo = (m: Map<string, bigint>, k: string, v: bigint) => m.set(k, (m.get(k) ?? BigInt(0)) + v);
   /** Underlying per token at the boundary nearest to ts (staking and savings tokens only). */
   const rateNear = (k: string, ts: number) => {
-    const st = STAKING_BY_KEY.get(k);
-    if (!st) return null;
+    const st = registry.get(k);
+    if (!st || st.liability || UNDERLYING_VALUED.has(kindOf(st))) return null;
     const r = stakingRates.get(k);
     return perTokenRate(st, Math.abs(ts - startTs) <= Math.abs(ts - endTs) ? r?.opening : r?.closing);
   };
@@ -240,6 +270,27 @@ export function computeReport(input: ComputeInput): Report {
   const gasByGroup = new Map<string, { count: number; eth: Dec; usd: Dec }>();
   const unpricedCounts = new Map<string, number>();
   const otherCounts = new Map<string, number>();
+  // Positions and liabilities: income, fees and rebalances per key (raw units), liability rolls.
+  const incomeQ = new Map<string, bigint>();
+  const feesQ = new Map<string, bigint>();
+  const feesUsdOf = new Map<string, Dec>();
+  const incomeUsdOf = new Map<string, Dec>();
+  const rebalQ = new Map<string, bigint>();
+  let interestIncomeUsd = ZERO;
+  let feesIncomeUsd = ZERO;
+  let borrowedUsd = ZERO;
+  let repaidUsd = ZERO;
+  let unlinkedLiabUsd = ZERO;
+  type LiabRoll = { borrowed: bigint; repaid: bigint; interest: bigint; unlinked: bigint; borrowedUsd: Dec; repaidUsd: Dec; interestUsd: Dec; unlinkedUsd: Dec; moves: number };
+  const liabRolls = new Map<string, LiabRoll>();
+  const liabRoll = (k: string): LiabRoll => {
+    let r = liabRolls.get(k);
+    if (!r) {
+      r = { borrowed: BigInt(0), repaid: BigInt(0), interest: BigInt(0), unlinked: BigInt(0), borrowedUsd: ZERO, repaidUsd: ZERO, interestUsd: ZERO, unlinkedUsd: ZERO, moves: 0 };
+      liabRolls.set(k, r);
+    }
+    return r;
+  };
 
   const exclusionOf = (asset: string, priced: boolean): ExclusionReason => {
     if (!priced) return input.unpricedTokens.get(asset)?.exclusionReason ?? "spam_or_unlisted";
@@ -255,7 +306,7 @@ export function computeReport(input: ComputeInput): Report {
       quote: PriceQuote | null;
       priced: boolean;
       counterparty: string;
-      role: "in" | "out" | "gas" | "rebase" | "rate";
+      role: Role;
       label?: string;
       flags?: string[];
       basis?: BasisSource | null;
@@ -294,6 +345,292 @@ export function computeReport(input: ComputeInput): Report {
   };
   };
   const legRole = (delta: bigint) => (delta < BigInt(0) ? "out" : "in");
+
+  // ---------- Position bookings: income, linked conversions, borrows, repays, rebalances ----------
+  const usedIds = new Set<string>();
+  /** Event id unique within the report (two links can touch the same asset in one transaction). */
+  const uniqueId = (hash: string, asset: string, role: Role) => {
+    let id = eventId(hash, asset, role);
+    for (let i = 2; usedIds.has(id); i++) id = `${eventId(hash, asset, role)}:${i}`;
+    usedIds.add(id);
+    return id;
+  };
+  const withId = (row: LedgerRow, role: Role) => {
+    row.eventId = uniqueId(row.hash, row.asset, role);
+    return row;
+  };
+
+  /**
+   * Income added to the lots at market value: interest realized on a supplied position or
+   * fees collected from a liquidity position. Negative (a rounding wei, or a loss) leaves the lots.
+   */
+  const bookIncome = (g: TxGroup, k: string, raw: bigint, label: string, mt: "interest" | "fees", positionKey: string = k) => {
+    if (raw === BigInt(0)) return;
+    if (mt === "fees") addTo(feesQ, positionKey, raw);
+    else addTo(incomeQ, k, raw);
+    addTo(moved, k, mt === "fees" ? raw : BigInt(0));
+    const q = qty(k, raw);
+    const quote = inScope(k) ? need(k, g.ts) : quoteOf(k, g.ts);
+    const v = quote ? q.mul(quote.price) : ZERO;
+    if (mt === "fees") feesUsdOf.set(positionKey, (feesUsdOf.get(positionKey) ?? ZERO).add(v));
+    else incomeUsdOf.set(k, (incomeUsdOf.get(k) ?? ZERO).add(v));
+    const row = withId(
+      ledgerRow(g, { asset: k, symbol: info(k).symbol, q, quote, priced: true, counterparty: "", role: mt === "fees" ? "income" : "interest", label, movementType: mt, flags: quote ? [] : [FLAG.priceMissing] }),
+      mt === "fees" ? "income" : "interest",
+    );
+    ledger.push(row);
+    if (!inScope(k)) return;
+    rollOf(k).income += raw;
+    if (raw > BigInt(0)) book.add(k, q, quote?.price ?? ZERO, g.ts);
+    else {
+      const c = book.consume(k, q.neg());
+      holding = holding.add(v.neg().sub(c.basis));
+    }
+    if (mt === "fees") feesIncomeUsd = feesIncomeUsd.add(v);
+    else interestIncomeUsd = interestIncomeUsd.add(v);
+    if (v.abs().gte(new D("0.01"))) {
+      review.push({
+        ts: g.ts,
+        hash: g.hash,
+        category: g.category,
+        categoryLabel: label,
+        reason: mt === "fees" ? "Fees paid out of a Uniswap v3 position beyond the principal removed, from the Collect event." : "Interest on a supplied position, measured on-chain; added to the holdings at market value.",
+        question: mt === "fees" ? REVIEW_QUESTION.fees : REVIEW_QUESTION.interest,
+        details: `${fmtQty(str(q), { sign: true })} ${info(k).symbol}`,
+        usd: str(v),
+        eventIds: [row.eventId],
+        classificationStatus: "provisional",
+      });
+    }
+  };
+
+  const bookConvert = (g: TxGroup, lk: PositionLink, extra: string[]) => {
+    const [src, srcRaw, dst, dstRaw] = lk.direction === "in" ? [lk.asset, lk.assetQty, lk.position, lk.positionQty] : [lk.position, lk.positionQty, lk.asset, lk.assetQty];
+    const st = registry.get(lk.position);
+    // Interest realized inside the transaction is added to the position first (an aToken mint or burn includes it).
+    bookIncome(g, lk.position, lk.interest, INTEREST_LABEL[kindOf(st ?? ({} as StakingAsset)) as keyof typeof INTEREST_LABEL] ?? "Interest on supplied position", "interest");
+    addTo(converted, src, -srcRaw);
+    addTo(converted, dst, dstRaw);
+    const srcQ = qty(src, srcRaw);
+    const dstQ = qty(dst, dstRaw);
+    const srcIn = inScope(src);
+    const dstIn = inScope(dst);
+    const qSrc = srcIn ? need(src, g.ts) : quoteOf(src, g.ts);
+    const qDst = dstIn ? need(dst, g.ts) : quoteOf(dst, g.ts);
+    const value = qSrc ? srcQ.mul(qSrc.price) : qDst ? dstQ.mul(qDst.price) : null;
+    const flags = [...extra];
+    if (!value) flags.push(FLAG.priceMissing);
+    let basis: Dec | null = null;
+    let booking: ConversionRow["booking"] = "out_of_scope";
+    if (srcIn && dstIn) {
+      // Not a disposal: the lots move to the new token with their dates, scaled by the conversion ratio.
+      booking = "carried_basis";
+      const ratio = srcQ.isZero() ? new D(1) : dstQ.div(srcQ);
+      const c = book.consume(src, srcQ);
+      book.addSlices(
+        dst,
+        c.slices.map((x) => ({ qty: x.qty.mul(ratio), unitCost: x.unitCost.div(ratio), acquiredTs: x.acquiredTs })),
+      );
+      if (c.shortfall.gt(0)) {
+        book.add(dst, c.shortfall.mul(ratio), ZERO, g.ts);
+        // A few wei short is share rounding, not a missing lot.
+        if (c.shortfall.gt(DUST)) flags.push(FLAG.shortfall);
+      }
+      basis = c.basis;
+      rollOf(src).wrapNet -= srcRaw;
+      rollOf(dst).wrapNet += dstRaw;
+    } else if (srcIn) {
+      // The other side is outside the scope: value leaves the scope at market, no swap result.
+      booking = "scope_flow";
+      const c = book.consume(src, srcQ);
+      const v = value ?? ZERO;
+      holding = holding.add(v.sub(c.basis));
+      scopeSwaps = scopeSwaps.sub(v);
+      basis = c.basis;
+      if (c.shortfall.gt(DUST)) flags.push(FLAG.shortfall);
+      rollOf(src).wrapNet -= srcRaw;
+    } else if (dstIn) {
+      booking = "scope_flow";
+      const v = value ?? ZERO;
+      book.add(dst, dstQ, dstQ.isZero() ? ZERO : v.div(dstQ), g.ts);
+      scopeSwaps = scopeSwaps.add(v);
+      rollOf(dst).wrapNet += dstRaw;
+    }
+    const fromRow = withId(ledgerRow(g, { asset: src, symbol: info(src).symbol, q: srcQ.neg(), quote: quoteOf(src, g.ts), priced: true, counterparty: lk.direction === "in" ? lk.protocol : "", role: "out", flags, movementType: "conversion" }), "out");
+    const toRow = withId(ledgerRow(g, { asset: dst, symbol: info(dst).symbol, q: dstQ, quote: quoteOf(dst, g.ts), priced: true, counterparty: lk.direction === "out" ? lk.protocol : "", role: "in", flags, movementType: "conversion" }), "in");
+    ledger.push(fromRow, toRow);
+    conversions.push({
+      ts: g.ts,
+      hash: g.hash,
+      venue: lk.protocol || (g.venue ?? ""),
+      fromAsset: src,
+      fromSymbol: info(src).symbol,
+      fromQty: str(srcQ),
+      toAsset: dst,
+      toSymbol: info(dst).symbol,
+      toQty: str(dstQ),
+      rate: srcQ.isZero() ? "0" : str(dstQ.div(srcQ)),
+      valueUsd: value ? str(value) : null,
+      basisUsd: basis ? str(basis) : null,
+      booking,
+      fromEventId: fromRow.eventId,
+      toEventId: toRow.eventId,
+      flags: [...g.flags, ...flags],
+    });
+    if (booking !== "out_of_scope") {
+      review.push({
+        ts: g.ts,
+        hash: g.hash,
+        category: g.category,
+        categoryLabel: CATEGORY_LABEL.CONVERT,
+        reason: [`Linked by the ${lk.protocol || "token"} mint or burn (or protocol event) in the same transaction; the cost basis is carried, no swap result.`, ...flags].join(" "),
+        question: REVIEW_QUESTION.conversion,
+        details: `${fmtQty(str(srcQ))} ${info(src).symbol} to ${fmtQty(str(dstQ))} ${info(dst).symbol}`,
+        usd: str(value ?? ZERO),
+        eventIds: [fromRow.eventId, toRow.eventId],
+        classificationStatus: "provisional",
+      });
+    }
+  };
+
+  /** Interest realized on a liability inside a transaction (a debt token mint or burn includes it). */
+  const bookLiabilityInterest = (g: TxGroup, k: string, raw: bigint) => {
+    if (raw === BigInt(0)) return;
+    const r = liabRoll(k);
+    const q = qty(k, raw);
+    const quote = quoteOf(k, g.ts);
+    r.interest += raw;
+    r.interestUsd = r.interestUsd.add(quote ? q.mul(quote.price) : ZERO);
+    ledger.push(withId(ledgerRow(g, { asset: k, symbol: info(k).symbol, q, quote, priced: true, counterparty: "", role: "interest", label: INTEREST_LABEL[kindOf(registry.get(k)!) as keyof typeof INTEREST_LABEL] ?? "Interest on borrowed position", movementType: "interest" }), "interest"));
+  };
+
+  const bookLoan = (g: TxGroup, lk: PositionLink) => {
+    const borrow = lk.kind === "borrow";
+    const a = lk.asset;
+    const L = lk.position;
+    const q = qty(a, lk.assetQty);
+    const quote = inScope(a) ? need(a, g.ts) : quoteOf(a, g.ts);
+    const v = quote ? q.mul(quote.price) : ZERO;
+    const flags: string[] = quote ? [] : [FLAG.priceMissing];
+    addTo(moved, a, borrow ? lk.assetQty : -lk.assetQty);
+    let basis: BasisSource | null = null;
+    if (inScope(a)) {
+      if (borrow) {
+        // Borrowed funds enter the lots at market value; they are not an external inflow.
+        book.add(a, q, quote?.price ?? ZERO, g.ts);
+        rollOf(a).borrowNet += lk.assetQty;
+      } else {
+        const c = book.consume(a, q);
+        basis = basisSource([c], startTs);
+        holding = holding.add(v.sub(c.basis));
+        if (c.shortfall.gt(DUST)) flags.push(FLAG.shortfall);
+        rollOf(a).borrowNet -= lk.assetQty;
+      }
+      if (inScope(L)) {
+        if (borrow) borrowedUsd = borrowedUsd.add(v);
+        else repaidUsd = repaidUsd.add(v);
+      } else scopeSwaps = borrow ? scopeSwaps.add(v) : scopeSwaps.sub(v);
+    }
+    const r = liabRoll(L);
+    if (borrow) {
+      r.borrowed += lk.positionQty;
+      r.borrowedUsd = r.borrowedUsd.add(v);
+    } else {
+      r.repaid += lk.positionQty;
+      r.repaidUsd = r.repaidUsd.add(v);
+    }
+    bookLiabilityInterest(g, L, lk.interest);
+    const label = borrow ? "Borrowed (adds a liability)" : "Repaid (reduces a liability)";
+    ledger.push(
+      withId(ledgerRow(g, { asset: a, symbol: info(a).symbol, q: borrow ? q : q.neg(), quote, priced: true, counterparty: lk.protocol, role: borrow ? "in" : "out", label, flags, basis, movementType: borrow ? "borrow" : "repay" }), borrow ? "in" : "out"),
+      withId(ledgerRow(g, { asset: L, symbol: info(L).symbol, q: borrow ? qty(L, lk.positionQty) : qty(L, lk.positionQty).neg(), quote: quoteOf(L, g.ts), priced: true, counterparty: lk.protocol, role: borrow ? "borrow" : "repay", label: borrow ? "Liability opened or increased" : "Liability reduced", movementType: borrow ? "borrow" : "repay" }), borrow ? "borrow" : "repay"),
+    );
+  };
+
+  const bookLink = (g: TxGroup, lk: PositionLink, extra: string[]) => {
+    if (lk.kind === "convert") bookConvert(g, lk, extra);
+    else if (lk.kind === "fees") bookIncome(g, lk.asset, lk.assetQty, INTEREST_LABEL.fees, "fees", lk.position);
+    else bookLoan(g, lk);
+  };
+
+  /** A debt change with no matching asset leg (a liquidation, a repayment by someone else): an open question. */
+  function bookUnlinkedLiability(g: TxGroup, d: { asset: string; delta: bigint; counterparty: string }) {
+    const r = liabRoll(d.asset);
+    const q = qty(d.asset, d.delta);
+    const quote = inScope(d.asset) ? need(d.asset, g.ts) : quoteOf(d.asset, g.ts);
+    const v = quote ? q.mul(quote.price) : ZERO;
+    r.unlinked += d.delta;
+    r.unlinkedUsd = r.unlinkedUsd.add(v);
+    if (inScope(d.asset)) unlinkedLiabUsd = unlinkedLiabUsd.add(v);
+    const row = withId(
+      ledgerRow(g, { asset: d.asset, symbol: info(d.asset).symbol, q, quote, priced: true, counterparty: d.counterparty, role: d.delta > BigInt(0) ? "borrow" : "repay", label: "Liability change without a matching asset leg", movementType: d.delta > BigInt(0) ? "borrow" : "repay" }),
+      d.delta > BigInt(0) ? "borrow" : "repay",
+    );
+    ledger.push(row);
+    review.push({
+      ts: g.ts,
+      hash: g.hash,
+      category: g.category,
+      categoryLabel: "Unlinked liability change",
+      reason: `${info(d.asset).symbol} changed by ${fmtQty(str(q), { sign: true })} with no matching asset leg in the wallet (for example a liquidation or a repayment by someone else).`,
+      question: REVIEW_QUESTION.liabilityUnlinked,
+      details: `${fmtQty(str(q), { sign: true })} ${info(d.asset).symbol}`,
+      usd: str(v),
+      eventIds: [row.eventId],
+      classificationStatus: "needs_review",
+    });
+  }
+
+  /** Uniswap v3: the pool moved the position between its tokens. The lots carry over at cost, no result. */
+  const bookRebalance = (g: TxGroup) => {
+    const outs = g.legs.filter((l) => l.delta < BigInt(0));
+    const ins = g.legs.filter((l) => l.delta > BigInt(0));
+    let basis = ZERO;
+    let valueOut = ZERO;
+    for (const l of outs) {
+      addTo(rebalQ, l.asset, l.delta);
+      if (!inScope(l.asset)) continue;
+      const q = qty(l.asset, -l.delta);
+      const c = book.consume(l.asset, q);
+      basis = basis.add(c.basis);
+      valueOut = valueOut.add(q.mul(quoteOf(l.asset, g.ts)?.price ?? ZERO));
+      rollOf(l.asset).rebalance += l.delta;
+    }
+    const inVals = ins.map((l) => qty(l.asset, l.delta).mul(quoteOf(l.asset, g.ts)?.price ?? ZERO));
+    const totalIn = sum(inVals);
+    const scopedIns = ins.filter((l) => inScope(l.asset));
+    ins.forEach((l, i) => {
+      addTo(rebalQ, l.asset, l.delta);
+      if (!inScope(l.asset)) return;
+      const q = qty(l.asset, l.delta);
+      const share = totalIn.gt(0) ? inVals[i].div(totalIn) : new D(1).div(scopedIns.length || 1);
+      book.add(l.asset, q, basis.mul(share).div(q), g.ts);
+      rollOf(l.asset).rebalance += l.delta;
+    });
+    // Basis with nowhere to go (only one side changed, rounding) leaves the lots as a holding result.
+    if (scopedIns.length === 0) holding = holding.sub(basis);
+    const ids: string[] = [];
+    for (const l of g.legs) {
+      const row = withId(ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q: qty(l.asset, l.delta), quote: quoteOf(l.asset, g.ts), priced: true, counterparty: "", role: "rebalance", label: INTEREST_LABEL.rebalance, movementType: "rebalance" }), "rebalance");
+      ledger.push(row);
+      ids.push(row.eventId);
+    }
+    const valueIn = totalIn;
+    if (g.legs.some((l) => inScope(l.asset)) && valueOut.add(valueIn).gte(new D("0.01"))) {
+      review.push({
+        ts: g.ts,
+        hash: g.hash,
+        category: g.category,
+        categoryLabel: CATEGORY_LABEL.REBALANCE,
+        reason: "The pool price moved the liquidity between the position's two tokens; measured from the liquidity math. The cost basis is carried, no result is posted.",
+        question: REVIEW_QUESTION.rebalance,
+        details: g.legs.map((l) => `${fmtQty(str(qty(l.asset, l.delta)), { sign: true })} ${info(l.asset).symbol}`).join(", "),
+        usd: str(valueOut),
+        eventIds: ids,
+        classificationStatus: "provisional",
+      });
+    }
+  };
 
   for (const g of groups) {
     const extra: string[] = [];
@@ -354,8 +691,13 @@ export function computeReport(input: ComputeInput): Report {
     }
     for (const l of g.legs) {
       if (!info(l.asset).core) otherCounts.set(l.asset, (otherCounts.get(l.asset) ?? 0) + 1);
-      addTo(g.category === "CONVERT" ? converted : moved, l.asset, l.delta);
+      // Linked groups and rebalances add their quantities per link below.
+      if (!g.links && g.category !== "REBALANCE") addTo(g.category === "CONVERT" ? converted : moved, l.asset, l.delta);
       moveCount.set(l.asset, (moveCount.get(l.asset) ?? 0) + 1);
+    }
+    for (const d of g.liabilityLegs ?? []) {
+      liabRoll(d.asset).moves++;
+      if (!g.links) bookUnlinkedLiability(g, d);
     }
     if (g.gasWei > BigInt(0)) addTo(moved, ETH_KEY, -g.gasWei);
 
@@ -523,102 +865,16 @@ export function computeReport(input: ComputeInput): Report {
         break;
       }
 
-      case "CONVERT": {
-        const src = g.legs.find((l) => l.delta < BigInt(0))!;
-        const dst = g.legs.find((l) => l.delta > BigInt(0))!;
-        const srcQ = qty(src.asset, abs(src.delta));
-        const dstQ = qty(dst.asset, dst.delta);
-        const srcIn = inScope(src.asset);
-        const dstIn = inScope(dst.asset);
-        const qSrc = srcIn ? need(src.asset, g.ts) : quoteOf(src.asset, g.ts);
-        const qDst = dstIn ? need(dst.asset, g.ts) : quoteOf(dst.asset, g.ts);
-        const value = qSrc ? srcQ.mul(qSrc.price) : qDst ? dstQ.mul(qDst.price) : null;
-        if (!value) extra.push(FLAG.priceMissing);
-        let basis: Dec | null = null;
-        let booking: ConversionRow["booking"] = "out_of_scope";
-        if (srcIn && dstIn) {
-          // Not a disposal: the lots move to the new token with their dates, scaled by the conversion ratio.
-          booking = "carried_basis";
-          const ratio = dstQ.div(srcQ);
-          const c = book.consume(src.asset, srcQ);
-          book.addSlices(
-            dst.asset,
-            c.slices.map((x) => ({ qty: x.qty.mul(ratio), unitCost: x.unitCost.div(ratio), acquiredTs: x.acquiredTs })),
-          );
-          if (c.shortfall.gt(0)) {
-            book.add(dst.asset, c.shortfall.mul(ratio), ZERO, g.ts);
-            // A few wei short is stETH share rounding, not a missing lot.
-            if (c.shortfall.gt(DUST)) extra.push(FLAG.shortfall);
-          }
-          basis = c.basis;
-          rollOf(src.asset).wrapNet += src.delta;
-          rollOf(dst.asset).wrapNet += dst.delta;
-        } else if (srcIn) {
-          // The other token is outside the scope: value leaves the scope at market, no swap result.
-          booking = "scope_flow";
-          const c = book.consume(src.asset, srcQ);
-          const v = value ?? ZERO;
-          holding = holding.add(v.sub(c.basis));
-          scopeSwaps = scopeSwaps.sub(v);
-          basis = c.basis;
-          if (c.shortfall.gt(DUST)) extra.push(FLAG.shortfall);
-          rollOf(src.asset).wrapNet += src.delta;
-        } else if (dstIn) {
-          booking = "scope_flow";
-          const v = value ?? ZERO;
-          book.add(dst.asset, dstQ, v.div(dstQ), g.ts);
-          scopeSwaps = scopeSwaps.add(v);
-          rollOf(dst.asset).wrapNet += dst.delta;
-        }
-        const fromEventId = eventId(g.hash, src.asset, "out");
-        const toEventId = eventId(g.hash, dst.asset, "in");
-        g.legs.forEach((l) =>
-          ledger.push(
-            ledgerRow(g, {
-              asset: l.asset,
-              symbol: info(l.asset).symbol,
-              q: qty(l.asset, l.delta),
-              quote: quoteOf(l.asset, g.ts),
-              priced: true,
-              counterparty: l.counterparty,
-              role: legRole(l.delta),
-              flags: extra,
-              movementType: "conversion",
-            }),
-          ),
-        );
-        conversions.push({
-          ts: g.ts,
-          hash: g.hash,
-          venue: g.venue ?? "",
-          fromAsset: src.asset,
-          fromSymbol: info(src.asset).symbol,
-          fromQty: str(srcQ),
-          toAsset: dst.asset,
-          toSymbol: info(dst.asset).symbol,
-          toQty: str(dstQ),
-          rate: str(dstQ.div(srcQ)),
-          valueUsd: value ? str(value) : null,
-          basisUsd: basis ? str(basis) : null,
-          booking,
-          fromEventId,
-          toEventId,
-          flags: [...g.flags, ...extra],
-        });
-        if (booking !== "out_of_scope") {
-          review.push({
-            ts: g.ts,
-            hash: g.hash,
-            category: g.category,
-            categoryLabel: CATEGORY_LABEL.CONVERT,
-            reason: ["Linked by the mint or burn against the verified token contract; the cost basis is carried, no swap result.", ...extra].join(" "),
-            question: REVIEW_QUESTION.conversion,
-            details: `${fmtQty(str(srcQ))} ${info(src.asset).symbol} to ${fmtQty(str(dstQ))} ${info(dst.asset).symbol}`,
-            usd: str(value ?? ZERO),
-            eventIds: [fromEventId, toEventId],
-            classificationStatus: "provisional",
-          });
-        }
+      case "CONVERT":
+      case "BORROW":
+      case "REPAY":
+      case "POSITION": {
+        for (const lk of g.links ?? []) bookLink(g, lk, extra);
+        break;
+      }
+
+      case "REBALANCE": {
+        bookRebalance(g);
         break;
       }
 
@@ -769,7 +1025,9 @@ export function computeReport(input: ComputeInput): Report {
   const staking: StakingRow[] = [];
   const rateGaps: string[] = [];
   const periodGroup = (): TxGroup => ({ hash: "", block: input.meta.endBlock, ts: endTs, txIndex: 0, category: "INFLOW_CONTRACT", legs: [], unpricedLegs: [], gasWei: BigInt(0), venue: null, counterparty: null, counterpartyType: "unknown", flags: [], meta: null });
-  for (const st of STAKING_ASSETS) {
+  // Liquid staking tokens and ERC-4626 vaults (the other positions have their own table).
+  const stakingList = [...registry.values()].filter((x) => kindOf(x) === "staking" || kindOf(x) === "vault");
+  for (const st of stakingList) {
     const k = st.key;
     if (!assets.has(k)) continue;
     const a = info(k);
@@ -781,7 +1039,7 @@ export function computeReport(input: ComputeInput): Report {
     if (o === BigInt(0) && cl === BigInt(0) && moves === 0) continue;
     const rr = stakingRates.get(k);
     const failed = input.stakingRates ? !rr || rr.failed.opening || rr.failed.closing : false;
-    const chk = explainDifference(st, cl - o - mv - cv, rr, moves);
+    const chk = explainDifference(st, cl - o - mv - cv - (incomeQ.get(k) ?? BigInt(0)), rr, moves);
     const facts = (raw: bigint, fact: StakingRates["opening"] | undefined, ts: number): StakingFacts => {
       const q = qty(k, raw);
       const pq = quoteOf(k, ts);
@@ -843,7 +1101,7 @@ export function computeReport(input: ComputeInput): Report {
       symbol: a.symbol,
       underlying: st.underlying,
       underlyingSymbol: st.underlyingSymbol,
-      kind: st.read.kind,
+      kind: st.read.kind === "rate" ? "rate" : "shares",
       rateSource: st.rateSource,
       inScope: inScope(k),
       opening,
@@ -859,6 +1117,24 @@ export function computeReport(input: ComputeInput): Report {
       movementTypes: types,
     });
   }
+
+  // Running balance of each supplied or borrowed position through the period, for the share evidence.
+  const path = new Map<string, { cur: bigint; min: bigint; max: bigint }>();
+  const walk = (k: string, start: bigint, delta: bigint) => {
+    const p = path.get(k) ?? { cur: start, min: start, max: start };
+    p.cur += delta;
+    if (p.cur < p.min) p.min = p.cur;
+    if (p.cur > p.max) p.max = p.cur;
+    path.set(k, p);
+  };
+  for (const g of groups) {
+    for (const l of g.legs) if (registry.get(l.asset)?.read.kind === "aave" || registry.get(l.asset)?.read.kind === "computed") walk(l.asset, input.opening[l.asset] ?? BigInt(0), l.delta);
+    for (const l of g.liabilityLegs ?? []) walk(l.asset, liab.opening[l.asset] ?? BigInt(0), l.delta);
+  }
+  const pathOf = (k: string, open: bigint, close: bigint) => {
+    const p = path.get(k);
+    return { min: [open, close, p?.min ?? open].reduce((a, b) => (b < a ? b : a)), max: [open, close, p?.max ?? open].reduce((a, b) => (b > a ? b : a)) };
+  };
 
   // ---------- Closing: values, rebases, unrealized, reconciliation ----------
   let v0 = ZERO;
@@ -879,14 +1155,52 @@ export function computeReport(input: ComputeInput): Report {
     const p1 = P1(k);
     v0 = v0.add(p0 ? qty(k, o).mul(p0) : ZERO);
     v1 = v1.add(p1 ? qty(k, cl).mul(p1) : ZERO);
-    const pos = book.position(k);
-    lotValue = lotValue.add(p1 ? pos.qty.mul(p1) : ZERO);
-    lotBasis = lotBasis.add(pos.basis);
-
     let computed = BUCKETS.reduce((acc, b) => acc + r[b], o);
     let diff = cl - computed;
-    const st = STAKING_BY_KEY.get(k);
-    if (diff !== BigInt(0) && st) {
+    const st = registry.get(k);
+    const stKind = st ? kindOf(st) : null;
+    if (diff !== BigInt(0) && st && (stKind === "aave_supply" || stKind === "morpho_supply")) {
+      // Supplied positions: the growth backed by share evidence is interest, added to the lots at the cutoff price.
+      // Aave mint and burn amounts include interest accrued since the user's last action, part of it before the
+      // start date (already in the opening balance), so the evidence is checked on the period's total interest:
+      // what the transactions booked plus this difference (which may then be a negative correction).
+      const embedded = incomeQ.get(k) ?? BigInt(0);
+      const total = diff + embedded;
+      const chk = explainDifference(st, total, stakingRates.get(k), moveCount.get(k) ?? 0, pathOf(k, o, cl));
+      if (total === BigInt(0) || chk.rebase !== BigInt(0)) {
+        bookIncome(periodGroup(), k, diff, INTEREST_LABEL[stKind], "interest");
+        computed += diff;
+        diff = BigInt(0);
+      }
+      if (diff !== BigInt(0)) {
+        review.push({
+          ts: endTs,
+          hash: "",
+          category: "INFLOW_CONTRACT",
+          categoryLabel: "Unreconciled difference",
+          reason: `${a.symbol}: the balance changed by more than the transactions and the share evidence explain.`,
+          question: REVIEW_QUESTION.rateMissing,
+          details: `${fmtQty(str(qty(k, diff)), { sign: true })} ${a.symbol} not explained`,
+          usd: str(p1 ? qty(k, diff).mul(p1) : ZERO),
+          eventIds: [],
+          classificationStatus: "needs_review",
+        });
+      }
+    } else if (diff !== BigInt(0) && st && (stKind === "morpho_collateral" || stKind === "uniswap_v3")) {
+      // Collateral never accrues and Uniswap sides are re-measured at the cutoff: any difference is unexplained.
+      review.push({
+        ts: endTs,
+        hash: "",
+        category: "INFLOW_CONTRACT",
+        categoryLabel: "Unreconciled difference",
+        reason: `${a.symbol}: the position quantity changed by more than its protocol events explain.`,
+        question: REVIEW_QUESTION.rateMissing,
+        details: `${fmtQty(str(qty(k, diff)), { sign: true })} ${a.symbol} not explained`,
+        usd: str(p1 ? qty(k, diff).mul(p1) : ZERO),
+        eventIds: [],
+        classificationStatus: "needs_review",
+      });
+    } else if (diff !== BigInt(0) && st) {
       // Registry tokens: a rebase only with share evidence (stETH, eETH); the rest stays unexplained.
       const chk = explainDifference(st, diff, stakingRates.get(k), moveCount.get(k) ?? 0);
       if (chk.rebase !== BigInt(0)) {
@@ -959,6 +1273,10 @@ export function computeReport(input: ComputeInput): Report {
       }
       diff = BigInt(0);
     }
+    // After the period-end interest, which is added to the lots.
+    const pos = book.position(k);
+    lotValue = lotValue.add(p1 ? pos.qty.mul(p1) : ZERO);
+    lotBasis = lotBasis.add(pos.basis);
     if (diff !== BigInt(0)) {
       reconciled = false;
       reconNotes.push(
@@ -981,6 +1299,9 @@ export function computeReport(input: ComputeInput): Report {
       wrapNet: str(qty(k, r.wrapNet)),
       gas: str(qty(k, r.gas)),
       rebase: str(qty(k, r.rebase)),
+      income: str(qty(k, r.income)),
+      borrowNet: str(qty(k, r.borrowNet)),
+      rebalance: str(qty(k, r.rebalance)),
       computedClosing: str(qty(k, computed)),
       onchainClosing: str(qty(k, cl)),
       difference: str(qty(k, diff)),
@@ -988,14 +1309,194 @@ export function computeReport(input: ComputeInput): Report {
     });
   }
 
+  // ---------- Liabilities: debt tokens and borrow positions, in underlying units ----------
+  const liabilities: LiabilityRow[] = [];
+  let l0 = ZERO;
+  let l1 = ZERO;
+  let interestExpenseUsd = ZERO;
+  let liabPriceChange = ZERO;
+  let liabUnexplainedUsd = ZERO;
+  const liabInterestQ = new Map<string, bigint>();
+  const liabUnexplainedQ = new Map<string, bigint>();
+  for (const [k, a] of liab.assets) {
+    const st = registry.get(k);
+    const o = liab.opening[k] ?? BigInt(0);
+    const cl = liab.closing[k] ?? BigInt(0);
+    const r = liabRoll(k);
+    if (o === BigInt(0) && cl === BigInt(0) && r.moves === 0) continue;
+    const scoped = inScope(k);
+    const q0 = scoped ? need(k, startTs) : quoteOf(k, startTs);
+    const q1 = scoped ? need(k, endTs) : quoteOf(k, endTs);
+    const diff = cl - o - r.borrowed + r.repaid - r.interest - r.unlinked;
+    // Debt growth backed by the scaled balance and the borrow index (Aave) or borrow shares (Morpho) is interest.
+    // As for supplied positions, the evidence is checked on the period's total (the mints and burns include
+    // interest from before the start date), and this difference is booked as the rest of it.
+    const total = diff + r.interest;
+    const ev = explainDifference(st, total, stakingRates.get(k), r.moves, pathOf(k, o, cl));
+    const chk = total === BigInt(0) || ev.rebase !== BigInt(0) ? { rebase: diff, unexplained: BigInt(0) } : { rebase: BigInt(0), unexplained: diff };
+    let interestRaw = r.interest;
+    let interestUsd = r.interestUsd;
+    let evidence: string | null = r.interest !== BigInt(0) ? "debt token mint or burn" : null;
+    if (chk.rebase !== BigInt(0)) {
+      interestRaw += chk.rebase;
+      const dv = q1 ? qty(k, chk.rebase).mul(q1.price) : ZERO;
+      interestUsd = interestUsd.add(dv);
+      evidence = st ? (kindOf(st) === "morpho_borrow" ? "Morpho borrow shares" : "debt token scaled balance") : evidence;
+      ledger.push(withId(ledgerRow(periodGroup(), { asset: k, symbol: a.symbol, q: qty(k, chk.rebase), quote: q1, priced: true, counterparty: "", role: "interest", label: INTEREST_LABEL[kindOf(st!) as keyof typeof INTEREST_LABEL] ?? "Interest on borrowed position", movementType: "interest" }), "interest"));
+    }
+    liabInterestQ.set(k, interestRaw);
+    liabUnexplainedQ.set(k, chk.unexplained);
+    const unexplainedUsd = q1 ? qty(k, chk.unexplained).mul(q1.price) : ZERO;
+    if (chk.unexplained !== BigInt(0)) {
+      const rr = stakingRates.get(k);
+      review.push({
+        ts: endTs,
+        hash: "",
+        category: "INFLOW_CONTRACT",
+        categoryLabel: "Unreconciled liability difference",
+        reason: !rr || rr.failed.opening || rr.failed.closing ? `${a.symbol}: the debt index or shares could not be read, so the change cannot be explained.` : `${a.symbol}: the debt changed by more than borrows, repays and the share evidence explain.`,
+        question: !rr || rr.failed.opening || rr.failed.closing ? REVIEW_QUESTION.rateMissing : REVIEW_QUESTION.liabilityUnexplained,
+        details: `${fmtQty(str(qty(k, chk.unexplained)), { sign: true })} ${a.symbol} not explained`,
+        usd: str(unexplainedUsd),
+        eventIds: [],
+        classificationStatus: "needs_review",
+      });
+    }
+    const u0 = q0 ? qty(k, o).mul(q0.price) : ZERO;
+    const u1 = q1 ? qty(k, cl).mul(q1.price) : ZERO;
+    const priceChange = u1.sub(u0).sub(r.borrowedUsd).add(r.repaidUsd).sub(interestUsd).sub(r.unlinkedUsd).sub(unexplainedUsd);
+    if (scoped) {
+      l0 = l0.add(u0);
+      l1 = l1.add(u1);
+      interestExpenseUsd = interestExpenseUsd.add(interestUsd);
+      liabPriceChange = liabPriceChange.add(priceChange);
+      liabUnexplainedUsd = liabUnexplainedUsd.add(unexplainedUsd);
+      if (interestUsd.abs().gte(new D("0.01"))) {
+        review.push({
+          ts: endTs,
+          hash: "",
+          category: "INFLOW_CONTRACT",
+          categoryLabel: "Interest on borrowed position",
+          reason: `${a.symbol}: interest accrued on the debt over the period (evidence: ${evidence ?? "on-chain balance"}).`,
+          question: REVIEW_QUESTION.interestExpense,
+          details: `${fmtQty(str(qty(k, interestRaw)), { sign: true })} ${a.symbol} owed`,
+          usd: str(interestUsd),
+          eventIds: [],
+          classificationStatus: "provisional",
+        });
+      }
+    }
+    liabilities.push({
+      asset: k,
+      assetId: a.assetId,
+      symbol: a.symbol,
+      protocol: st?.protocol ?? "",
+      underlying: st?.underlying ?? "",
+      underlyingSymbol: st?.underlyingSymbol ?? "",
+      inScope: scoped,
+      openingQty: str(qty(k, o)),
+      openingPrice: q0 ? str(q0.price) : null,
+      openingUsd: q0 ? str(u0) : o === BigInt(0) ? "0" : null,
+      closingQty: str(qty(k, cl)),
+      closingPrice: q1 ? str(q1.price) : null,
+      closingUsd: q1 ? str(u1) : cl === BigInt(0) ? "0" : null,
+      borrowedQty: str(qty(k, r.borrowed)),
+      borrowedUsd: str(r.borrowedUsd),
+      repaidQty: str(qty(k, r.repaid)),
+      repaidUsd: str(r.repaidUsd),
+      interestQty: str(qty(k, interestRaw)),
+      interestUsd: str(interestUsd),
+      interestEvidence: evidence,
+      unlinkedQty: str(qty(k, r.unlinked)),
+      unlinkedUsd: str(r.unlinkedUsd),
+      unexplainedQty: str(qty(k, chk.unexplained)),
+      unexplainedUsd: str(unexplainedUsd),
+      priceChangeUsd: str(priceChange),
+    });
+  }
+
+  // ---------- Positions: one row per position with its facts at both blocks ----------
+  const positions: PositionRow[] = [];
+  for (const st of registry.values()) {
+    const kind = kindOf(st);
+    if (kind === "staking") continue;
+    const k = st.key;
+    const isL = !!st.liability;
+    if (isL ? !liab.assets.has(k) : !assets.has(k)) continue;
+    const o = (isL ? liab.opening[k] : input.opening[k]) ?? BigInt(0);
+    const cl = (isL ? liab.closing[k] : input.closing[k]) ?? BigInt(0);
+    const moves = isL ? liabRoll(k).moves : (moveCount.get(k) ?? 0);
+    const extra = input.positionStatus?.get(k);
+    // A position in unsupported custody or with a failed read is listed even at zero: it is a coverage gap.
+    const flagged = !!extra && [extra.opening.status, extra.closing.status].some((x) => x === "unsupported_custody" || x === "read_failed");
+    if (o === BigInt(0) && cl === BigInt(0) && moves === 0 && !flagged) continue;
+    const rr = stakingRates.get(k);
+    const facts = (raw: bigint, fact: StakingRates["opening"] | undefined, ts: number, ex: PositionExtra | undefined, failedRead: boolean): PositionFacts => {
+      const q = qty(k, raw);
+      const pq = quoteOf(k, ts);
+      const rate = st.read.kind === "rate" ? (fact ? new D(fact.rate) : null) : new D(1);
+      return {
+        qty: str(q),
+        underlyingQty: rate ? str(q.mul(rate)) : null,
+        shares: fact && fact.shares !== null ? str(fromRaw(fact.shares, st.read.kind === "computed" ? 0 : (st.decimals ?? 18))) : null,
+        conversionRate: fact ? str(new D(fact.rate)) : null,
+        priceUsd: pq ? str(pq.price) : null,
+        // A failed read has no quantity to value: n/a, never a silent 0.
+        usd: failedRead ? null : pq ? str(q.mul(pq.price)) : q.isZero() ? "0" : null,
+        valuationMethod: pq ? (pq.method ?? "market_quote") : null,
+        status: ex?.status ?? (failedRead ? "read_failed" : raw === BigInt(0) ? "not_held" : "held"),
+        collectible: ex?.collectible !== undefined && ex.collectible !== null ? str(qty(k, ex.collectible)) : null,
+        collectibleSource: ex?.collectibleSource ?? null,
+      };
+    };
+    const interestRaw = isL ? (liabInterestQ.get(k) ?? BigInt(0)) : (incomeQ.get(k) ?? BigInt(0));
+    const liabRow = isL ? liabilities.find((x) => x.asset === k) : undefined;
+    const flow = isL ? liabRoll(k).borrowed - liabRoll(k).repaid + liabRoll(k).unlinked : (moved.get(k) ?? BigInt(0)) + (converted.get(k) ?? BigInt(0));
+    const rebal = rebalQ.get(k) ?? BigInt(0);
+    const unexplained = isL ? (liabUnexplainedQ.get(k) ?? BigInt(0)) : cl - o - flow - interestRaw - rebal;
+    positions.push({
+      asset: k,
+      assetId: info(k).assetId,
+      symbol: st.symbol,
+      name: st.name,
+      protocol: st.protocol ?? "",
+      kind,
+      positionId: st.positionId ?? k,
+      underlying: st.underlying,
+      underlyingSymbol: st.underlyingSymbol,
+      liability: isL,
+      inScope: inScope(k),
+      opening: facts(o, rr?.opening, startTs, extra?.opening, !!rr?.failed.opening),
+      closing: facts(cl, rr?.closing, endTs, extra?.closing, !!rr?.failed.closing),
+      flowQty: str(qty(k, flow)),
+      interestQty: str(qty(k, interestRaw)),
+      interestUsd: isL ? (liabRow?.interestUsd ?? null) : str(incomeUsdOf.get(k) ?? ZERO),
+      interestEvidence: isL ? (liabRow?.interestEvidence ?? null) : interestRaw === BigInt(0) ? null : kind === "aave_supply" ? "aToken balance" : kind === "morpho_supply" ? "Morpho supply shares" : null,
+      feesQty: str(qty(k, feesQ.get(k) ?? BigInt(0))),
+      feesUsd: feesUsdOf.has(k) ? str(feesUsdOf.get(k)!) : "0",
+      rebalanceQty: str(qty(k, rebal)),
+      unexplainedQty: str(qty(k, unexplained)),
+    });
+  }
+
   const unrealized = lotValue.sub(lotBasis);
-  const gap = v1.sub(lotValue).sub(rebaseUsd);
+  const gapAssets = v1.sub(lotValue).sub(rebaseUsd);
+  // Net value: tracked assets minus tracked liabilities. Borrows and repays move both sides equally.
+  const gap = gapAssets.sub(liabUnexplainedUsd);
+  const nv0 = v0.sub(l0);
+  const nv1 = v1.sub(l1);
   const inflows = inEoa.add(inStakingRewards).add(inStakingPrincipal).add(inContract);
   const netExternal = inflows.sub(outEoa).sub(outContract).add(scopeSwaps);
-  const periodChange = v1.sub(v0).sub(netExternal);
+  const periodChange = nv1.sub(nv0).sub(netExternal);
 
   const bridge: BridgeLine[] = [
-    { key: "opening", label: `${OPENING_VALUE_LABEL} (start-date prices)`, usd: str(v0), kind: "start" },
+    {
+      key: "opening",
+      label: `${NET_OPENING_LABEL} (start-date prices)`,
+      usd: str(nv0),
+      kind: "start",
+      note: l0.isZero() && l1.isZero() ? undefined : `${OPENING_VALUE_LABEL} ${v0.toFixed(2)} USD minus tracked liabilities ${l0.toFixed(2)} USD.`,
+    },
     { key: "inEoa", label: "Transfers in from wallets", usd: str(inEoa), kind: "delta" },
   ];
   if (!inStakingRewards.isZero()) {
@@ -1012,14 +1513,14 @@ export function computeReport(input: ComputeInput): Report {
   if (scope === "core") {
     bridge.push({
       key: "scopeSwaps",
-      label: "Swaps and conversions with other tokens (net value into core assets)",
+      label: "Swaps, conversions and loans with other tokens (net value into core assets)",
       usd: str(scopeSwaps),
       kind: "delta",
-      note: "Value received from or paid to tokens outside the core assets (staking and savings tokens included). Their P&L is outside this report.",
+      note: "Value received from or paid to tokens and positions outside the core assets (staking tokens, DeFi positions and loans included). Their P&L is outside this report.",
     });
   }
   bridge.push(
-    { key: "beforeResult", label: "Value at opening plus net external flows", usd: str(v0.add(netExternal)), kind: "subtotal" },
+    { key: "beforeResult", label: "Net value at opening plus net external flows", usd: str(nv0.add(netExternal)), kind: "subtotal" },
     { key: "realized", label: "Swap results vs. FIFO basis", usd: str(realized), kind: "delta", note: "Each swap shows whether it used period-basis or in-period lots." },
     { key: "unrealized", label: "Unrealized P&L on holdings at end", usd: str(unrealized), kind: "delta" },
     { key: "gas", label: "Gas fees", usd: str(gasFmv.neg()), kind: "delta" },
@@ -1034,20 +1535,53 @@ export function computeReport(input: ComputeInput): Report {
   if (!rebaseUsd.isZero()) {
     bridge.push({ key: "rebase", label: "Likely yield: rebasing balance change (review)", usd: str(rebaseUsd), kind: "delta", note: "Likely staking or lending yield." });
   }
+  if (!interestIncomeUsd.isZero()) {
+    bridge.push({ key: "interestIncome", label: "Interest on supplied positions (review)", usd: str(interestIncomeUsd), kind: "delta", note: "Aave aToken and Morpho supply growth backed by share evidence, at market value when measured." });
+  }
+  if (!feesIncomeUsd.isZero()) {
+    bridge.push({ key: "feesIncome", label: "Fees collected from liquidity positions (review)", usd: str(feesIncomeUsd), kind: "delta", note: "Uniswap v3 collects beyond the principal removed." });
+  }
+  if (!interestExpenseUsd.isZero()) {
+    bridge.push({ key: "interestExpense", label: "Interest on borrowed positions (review)", usd: str(interestExpenseUsd.neg()), kind: "delta", note: "Growth of the debt backed by the debt index or borrow shares." });
+  }
+  if (!liabPriceChange.isZero()) {
+    bridge.push({ key: "liabilityPrice", label: "Price change on liabilities", usd: str(liabPriceChange.neg()), kind: "delta", note: "A debt grows in USD when the borrowed asset's price rises." });
+  }
+  if (!unlinkedLiabUsd.isZero()) {
+    bridge.push({ key: "liabilityUnlinked", label: "Liability changes without an asset leg (review)", usd: str(unlinkedLiabUsd.neg()), kind: "delta", note: "For example a liquidation or a repayment made by someone else." });
+  }
   bridge.push(
     {
       key: "gap",
       label: "Unreconciled difference",
       usd: str(gap),
       kind: "delta",
-      note: "Value of on-chain balance not explained by captured flows. Should be 0.",
+      note: "Value of on-chain balances not explained by captured flows. Should be 0.",
     },
-    { key: "closing", label: `${CLOSING_VALUE_LABEL} (cutoff prices)`, usd: str(v1), kind: "end" },
+    {
+      key: "closing",
+      label: `${NET_CLOSING_LABEL} (cutoff prices)`,
+      usd: str(nv1),
+      kind: "end",
+      note: l0.isZero() && l1.isZero() ? undefined : `${CLOSING_VALUE_LABEL} ${v1.toFixed(2)} USD minus tracked liabilities ${l1.toFixed(2)} USD.`,
+    },
   );
 
-  const bridgeSum = v0.add(netExternal).add(realized).add(unrealized).sub(gasFmv).add(holding).add(rebaseUsd).add(gap);
-  if (bridgeSum.sub(v1).abs().gt(new D("0.000001"))) {
-    reconNotes.push(`Value bridge does not close: lines sum to ${bridgeSum.toFixed(2)} vs closing ${v1.toFixed(2)}.`);
+  const bridgeSum = nv0
+    .add(netExternal)
+    .add(realized)
+    .add(unrealized)
+    .sub(gasFmv)
+    .add(holding)
+    .add(rebaseUsd)
+    .add(interestIncomeUsd)
+    .add(feesIncomeUsd)
+    .sub(interestExpenseUsd)
+    .sub(liabPriceChange)
+    .sub(unlinkedLiabUsd)
+    .add(gap);
+  if (bridgeSum.sub(nv1).abs().gt(new D("0.000001"))) {
+    reconNotes.push(`Value bridge does not close: lines sum to ${bridgeSum.toFixed(2)} vs net value at cutoff ${nv1.toFixed(2)}.`);
   }
 
   // ---------- Balance breakdown ----------
@@ -1080,17 +1614,33 @@ export function computeReport(input: ComputeInput): Report {
   };
   const balances = coreKeys.map(balanceRow);
   const dec = (v: string | null) => new D(v ?? "0");
+  // Positions in scope count toward the exposure of their underlying (liabilities subtract);
+  // this mapping exists only here, so the totals still count each position once.
+  const coreSymbolOf = new Map(CORE_ASSETS.map((c) => [c.key, c.symbol]));
   const exposures: ExposureRow[] = EXPOSURE_GROUPS.map((grp) => {
     const rows = balances.filter((b) => grp.symbols.includes(b.symbol));
     const s = (f: "openingQty" | "openingUsd" | "closingQty" | "closingUsd" | "deltaQty" | "deltaUsd") => sum(rows.map((r) => dec(r[f])));
+    let oq = s("openingQty");
+    let ou = s("openingUsd");
+    let cq = s("closingQty");
+    let cu = s("closingUsd");
+    for (const p of positions) {
+      const sym = coreSymbolOf.get(p.underlying);
+      if (!p.inScope || !sym || !grp.symbols.includes(sym)) continue;
+      const sign = p.liability ? -1 : 1;
+      oq = oq.add(dec(p.opening.underlyingQty).mul(sign));
+      cq = cq.add(dec(p.closing.underlyingQty).mul(sign));
+      ou = ou.add(dec(p.opening.usd).mul(sign));
+      cu = cu.add(dec(p.closing.usd).mul(sign));
+    }
     return {
       label: grp.label,
-      openingQty: str(s("openingQty")),
-      openingUsd: str(s("openingUsd")),
-      closingQty: str(s("closingQty")),
-      closingUsd: str(s("closingUsd")),
-      deltaQty: str(s("deltaQty")),
-      deltaUsd: str(s("closingUsd").sub(s("openingUsd"))),
+      openingQty: str(oq),
+      openingUsd: str(ou),
+      closingQty: str(cq),
+      closingUsd: str(cu),
+      deltaQty: str(cq.sub(oq)),
+      deltaUsd: str(cu.sub(ou)),
     };
   });
   const coreOpen = sum(balances.map((b) => dec(b.openingUsd)));
@@ -1098,7 +1648,7 @@ export function computeReport(input: ComputeInput): Report {
 
   // Staking and savings tokens have their own table, so they are not repeated here.
   const otherTokens: OtherTokenRow[] = otherKeys
-    .filter((k) => !STAKING_BY_KEY.has(k))
+    .filter((k) => !registry.has(k))
     .map((k) => {
       const b = balanceRow(k);
       return {
@@ -1243,6 +1793,15 @@ export function computeReport(input: ComputeInput): Report {
       swapVolumeUsd: str(swapVolume),
       txCount: groups.length,
       reviewCount: review.length,
+      liabilitiesOpeningUsd: str(l0),
+      liabilitiesClosingUsd: str(l1),
+      netOpeningUsd: str(nv0),
+      netClosingUsd: str(nv1),
+      interestIncomeUsd: str(interestIncomeUsd),
+      feesIncomeUsd: str(feesIncomeUsd),
+      interestExpenseUsd: str(interestExpenseUsd),
+      positionCount: positions.filter((p) => !p.liability).length,
+      liabilityCount: liabilities.length,
       reconciled,
       assetsReconciled: rollforward.filter((r) => r.difference === "0").length,
       assetsTracked: rollforward.length,
@@ -1262,6 +1821,8 @@ export function computeReport(input: ComputeInput): Report {
     ledger,
     staking,
     conversions,
+    positions,
+    liabilities,
     coverage,
   };
   report.meta.reportId = computeReportId(report);

@@ -2,8 +2,9 @@ import { Document, Image, Link, Page, StyleSheet, Text, View, pdf } from "@react
 import { CORE_ASSETS, CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { APP_NAME } from "@/lib/brand";
 import { fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL, VALUATION_LABEL } from "@/lib/labels";
+import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, INTEREST_LABEL, LIABILITIES_LABEL, NET_CLOSING_LABEL, PERIOD_CHANGE_LABEL, POSITION_STATUS_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
+import { D } from "@/lib/decimal";
 import type { Report } from "@/lib/types";
 import { fileBase, saveBlob } from "./csv";
 
@@ -37,7 +38,7 @@ const s = StyleSheet.create({
   sub: { fontSize: 7.5, color: C.ink2, marginBottom: 6 },
   meta: { fontSize: 8, color: C.ink2, marginBottom: 2 },
   kpiRow: { flexDirection: "row", flexWrap: "wrap", marginTop: 10, marginHorizontal: -3 },
-  kpi: { width: "25%", padding: 3 },
+  kpi: { width: "33.33%", padding: 3 },
   kpiBox: { borderWidth: 1, borderColor: C.line, borderRadius: 4, padding: 6 },
   kpiLabel: { fontSize: 7, color: C.ink2 },
   kpiValue: { fontSize: 11, fontFamily: "Helvetica-Bold", marginTop: 2 },
@@ -113,10 +114,15 @@ function Table({ cols, rows, totalLast }: { cols: Col[]; rows: Cell[][]; totalLa
   );
 }
 
-/** Quantity for narrow PDF columns: wei-sized dust (for example stETH share rounding) shows as "<1e-9". */
+/**
+ * Quantity for narrow PDF columns: wei-sized dust (for example stETH share rounding) shows as "<1e-9",
+ * other amounts under 0.0001 in exponent form so they fit. The CSV keeps full precision.
+ */
 const qty = (v: string, o: { sign?: boolean } = {}) => {
   const n = toNum(v);
-  if (n !== 0 && Math.abs(n) < 1e-9) return `${n < 0 ? "-" : o.sign ? "+" : ""}<1e-9`;
+  const sign = n < 0 ? "-" : o.sign ? "+" : "";
+  if (n !== 0 && Math.abs(n) < 1e-9) return `${sign}<1e-9`;
+  if (n !== 0 && Math.abs(n) < 1e-4) return `${sign}${Math.abs(n).toExponential(3)}`;
   return fmtQty(v, o);
 };
 
@@ -198,16 +204,29 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
   const cov = coverageStatus(r);
   const notes = dataNotes(r);
   const questions = openQuestions(r);
+  const incomeText = [
+    ["interest earned", sm.interestIncomeUsd, false],
+    ["fees collected", sm.feesIncomeUsd, false],
+    ["interest paid", sm.interestExpenseUsd, true],
+  ]
+    .filter(([, v]) => toNum(v as string) !== 0)
+    .map(([k, v, neg]) => `, ${k} ${fmtUsd(neg ? `-${v}` : (v as string), { sign: true })}`)
+    .join("");
+  const netChange = toNum(sm.netClosingUsd) - toNum(sm.netOpeningUsd);
+  // Same nine headlines, in the same order, as the screen.
   const kpis: [string, string, string][] = [
-    [OPENING_VALUE_LABEL, fmtUsd(sm.openingUsd), `at ${m.startDate} prices`],
-    [CLOSING_VALUE_LABEL, fmtUsd(sm.closingUsd), `change ${fmtUsd(sm.changeUsd, { sign: true })}`],
+    [CLOSING_VALUE_LABEL, fmtUsd(sm.closingUsd), `opening ${fmtUsd(sm.openingUsd)} at ${m.startDate} prices`],
+    [`${LIABILITIES_LABEL} at cutoff`, fmtUsd(sm.liabilitiesClosingUsd), sm.liabilityCount === 0 ? "no debt tokens or borrow positions" : `opening ${fmtUsd(sm.liabilitiesOpeningUsd)}, ${sm.liabilityCount} ${sm.liabilityCount === 1 ? "liability" : "liabilities"}`],
+    [NET_CLOSING_LABEL, fmtUsd(sm.netClosingUsd), `tracked assets minus liabilities, change ${fmtUsd(String(netChange), { sign: true })}`],
     ["Net external flows", fmtUsd(sm.netExternalUsd, { sign: true }), `in ${fmtUsd(sm.inflowsUsd)}, out ${fmtUsd(sm.outflowsUsd)}${toNum(sm.scopeSwapsUsd) !== 0 ? `, swaps with other tokens ${fmtUsd(sm.scopeSwapsUsd, { sign: true })}` : ""}`],
-    [PERIOD_CHANGE_LABEL, fmtUsd(sm.periodChangeUsd, { sign: true }), `swap results ${fmtUsd(sm.realizedUsd, { sign: true })}, unrealized ${fmtUsd(sm.unrealizedUsd, { sign: true })}`],
+    [PERIOD_CHANGE_LABEL, fmtUsd(sm.periodChangeUsd, { sign: true }), `swap results ${fmtUsd(sm.realizedUsd, { sign: true })}, unrealized ${fmtUsd(sm.unrealizedUsd, { sign: true })}${incomeText}`],
+    ["Inflows by evidence", fmtUsd(sm.inflowsUsd), inflowBreakdown(r)],
     ["Swaps", String(sm.swapCount), `volume ${fmtUsd(sm.swapVolumeUsd)}`],
     ["Gas fees", fmtUsd(sm.gasUsd), `${fmtQty(sm.gasEth)} ETH`],
     ["Transactions and events", String(sm.txCount), `${sm.reviewCount} open ${sm.reviewCount === 1 ? "question" : "questions"}`],
-    ["Inflows by evidence", fmtUsd(sm.inflowsUsd), inflowBreakdown(r)],
   ];
+  const posRows = r.positions.filter((p) => !p.liability);
+  const checked = r.coverage.filter((c) => c.key === "positions_checked");
   const statuses: [string, string, string, boolean][] = [
     ["Quantities", quantityStatus(r), sm.reconciled ? "Opening + flows = on-chain closing for every tracked asset" : "See roll-forward and data notes", sm.reconciled],
     ["Classification", classificationStatus(r), sm.reviewCount === 0 ? "Every movement has a confirmed category" : "Answer the open questions below", sm.reviewCount === 0],
@@ -304,8 +323,8 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         <Text style={s.h2} minPresenceAhead={60}>Balance roll-forward (quantities)</Text>
         <Text style={s.sub}>{ascii(`Opening + classified flows = computed closing, checked against the on-chain closing balance. ${quantityStatus(r)}.`)}</Text>
         <Table
-          cols={[{ h: "Asset", w: 7 }, { h: "Opening", w: 8, r: true }, { h: "Transf. in", w: 7.5, r: true }, { h: "Transf. out", w: 7.5, r: true }, { h: "Contract in", w: 7.5, r: true }, { h: "Contract out", w: 7.5, r: true }, { h: "Swap buys", w: 7.5, r: true }, { h: "Swap sells", w: 7.5, r: true }, { h: "Wrap/convert", w: 7, r: true }, { h: "Gas", w: 6, r: true }, { h: "Rebase", w: 6, r: true }, { h: "Computed", w: 7.5, r: true }, { h: "On-chain", w: 7.5, r: true }, { h: "Diff", w: 6, r: true }]}
-          rows={roll.map((x) => [asset(x.asset, x.symbol), qty(x.opening), qty(x.transfersIn, { sign: true }), qty(x.transfersOut, { sign: true }), qty(x.contractIn, { sign: true }), qty(x.contractOut, { sign: true }), qty(x.swapIn, { sign: true }), qty(x.swapOut, { sign: true }), qty(x.wrapNet, { sign: true }), qty(x.gas, { sign: true }), qty(x.rebase, { sign: true }), qty(x.computedClosing), qty(x.onchainClosing), { t: qty(x.difference, { sign: true }), color: toNum(x.difference) === 0 ? C.pos : C.neg }])}
+          cols={[{ h: "Asset", w: 7 }, { h: "Opening", w: 7.5, r: true }, { h: "Transf. in", w: 6.5, r: true }, { h: "Transf. out", w: 6.5, r: true }, { h: "Contract in", w: 6.5, r: true }, { h: "Contract out", w: 7, r: true }, { h: "Swap buys", w: 7, r: true }, { h: "Swap sells", w: 7, r: true }, { h: "Wrap/convert", w: 7.5, r: true }, { h: "Gas", w: 5.5, r: true }, { h: "Rebase", w: 5.5, r: true }, { h: "Lending/LP", w: 6, r: true }, { h: "Computed", w: 7, r: true }, { h: "On-chain", w: 7, r: true }, { h: "Diff", w: 5, r: true }]}
+          rows={roll.map((x) => [asset(x.asset, x.symbol), qty(x.opening), qty(x.transfersIn, { sign: true }), qty(x.transfersOut, { sign: true }), qty(x.contractIn, { sign: true }), qty(x.contractOut, { sign: true }), qty(x.swapIn, { sign: true }), qty(x.swapOut, { sign: true }), qty(x.wrapNet, { sign: true }), qty(x.gas, { sign: true }), qty(x.rebase, { sign: true }), qty(new D(x.income).add(x.borrowNet).add(x.rebalance).toFixed(), { sign: true }), qty(x.computedClosing), qty(x.onchainClosing), { t: qty(x.difference, { sign: true }), color: toNum(x.difference) === 0 ? C.pos : C.neg }])}
         />
 
         {r.staking.length > 0 && (
@@ -342,6 +361,65 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
             <Table
               cols={[{ h: "Date (UTC)", w: 11 }, { h: "Tx", w: 10 }, { h: "From", w: 17 }, { h: "To", w: 17 }, { h: "Rate", w: 9, r: true }, { h: "Value", w: 10, r: true }, { h: "Basis carried", w: 10, r: true }, { h: "Booking", w: 16 }]}
               rows={r.conversions.map((x) => [fmtDate(x.ts), tx(x.hash), `-${fmtQty(x.fromQty)} ${x.fromSymbol}`, `+${fmtQty(x.toQty)} ${x.toSymbol}`, fmtQty(x.rate), fmtUsd(x.valueUsd), x.basisUsd ? fmtUsd(x.basisUsd) : "-", BOOKING_LABEL[x.booking]])}
+            />
+          </>
+        )}
+
+        {(posRows.length > 0 || r.liabilities.length > 0 || checked.some((c) => c.status !== "skipped")) && (
+          <>
+            <Text style={s.h2} minPresenceAhead={60}>{`DeFi positions (${posRows.length})`}</Text>
+            <Text style={s.sub}>
+              {ascii(
+                `Aave V3, ERC-4626 vaults (incl. MetaMorpho and Morpho Vault V2), Morpho Blue and Uniswap v3, read on-chain at both blocks. The receipt is the position; its underlying is not counted again.${m.scope === "core" ? " Not counted in totals with the core scope." : ""} Checked: ${checked.map((c) => `${c.label} ${c.status}`).join(", ")}.`,
+              )}
+            </Text>
+            {posRows.length > 0 && (
+              <Table
+                cols={[{ h: "Position", w: 15 }, { h: "Protocol", w: 13 }, { h: "Status", w: 9 }, { h: "Start qty", w: 9, r: true }, { h: "Moved", w: 9, r: true }, { h: "Interest / fees", w: 15, r: true }, { h: "Rebalance", w: 8, r: true }, { h: "End qty", w: 9, r: true }, { h: "End value", w: 8, r: true }, { h: "Valuation", w: 9 }]}
+                rows={posRows.map((p) => {
+                  const isInterest = toNum(p.interestQty) !== 0;
+                  const inc = isInterest ? p.interestQty : p.feesQty;
+                  const incUsd = isInterest ? p.interestUsd : p.feesUsd;
+                  const lab = isInterest ? "interest" : toNum(p.feesQty) !== 0 ? "fees" : "";
+                  return [
+                    asset(p.underlying, p.symbol),
+                    p.protocol,
+                    { t: POSITION_STATUS_LABEL[p.closing.status], color: p.closing.status === "unsupported_custody" || p.closing.status === "read_failed" ? C.warnText : C.ink },
+                    qty(p.opening.qty),
+                    qty(p.flowQty, { sign: true }),
+                    lab ? `${qty(inc, { sign: true })} ${lab} (${fmtUsd(incUsd, { sign: true })})` : qty(inc, { sign: true }),
+                    qty(p.rebalanceQty, { sign: true }),
+                    toNum(p.unexplainedQty) !== 0 ? { t: `${qty(p.closing.qty)} (unreconciled ${qty(p.unexplainedQty, { sign: true })})`, color: C.neg } : qty(p.closing.qty),
+                    fmtUsd(p.closing.usd),
+                    p.closing.valuationMethod ? { t: VALUATION_LABEL[p.closing.valuationMethod], color: p.closing.valuationMethod === "conversion_estimate" ? C.warnText : C.ink } : "n/a",
+                  ];
+                })}
+              />
+            )}
+            {posRows.some((p) => toNum(p.interestQty) !== 0 || toNum(p.feesQty) !== 0) && (
+              <Text style={[s.sub, { marginTop: 4 }]}>{ascii(`Interest: ${INTEREST_LABEL.aave_supply}; ${INTEREST_LABEL.morpho_supply}. Fees: ${INTEREST_LABEL.fees}. Uncollected fees are shown in positions.csv and not counted.`)}</Text>
+            )}
+          </>
+        )}
+        {r.liabilities.length > 0 && (
+          <>
+            <Text style={s.h2} minPresenceAhead={60}>{`${LIABILITIES_LABEL} (${r.liabilities.length})`}</Text>
+            <Text style={s.sub}>{ascii(`Debt in underlying units, valued at the underlying quote. Borrowed funds are not inflows and repayments are not outflows: they change the liability.${m.scope === "core" ? " Not counted with the core scope." : ""}`)}</Text>
+            <Table
+              cols={[{ h: "Liability", w: 14 }, { h: "Protocol", w: 11 }, { h: "Start", w: 9, r: true }, { h: "Borrowed", w: 9, r: true }, { h: "Repaid", w: 9, r: true }, { h: "Interest", w: 9, r: true }, { h: "End", w: 9, r: true }, { h: "Start value", w: 10, r: true }, { h: "End value", w: 10, r: true }, { h: "Effect on net value", w: 10, r: true }]}
+              rows={r.liabilities.map((x) => [
+                asset(x.underlying, x.symbol),
+                x.protocol,
+                qty(x.openingQty),
+                qty(x.borrowedQty),
+                qty(x.repaidQty),
+                qty(x.interestQty),
+                toNum(x.unlinkedQty) !== 0 || toNum(x.unexplainedQty) !== 0 ? { t: `${qty(x.closingQty)} (open question)`, color: C.neg } : qty(x.closingQty),
+                fmtUsd(x.openingUsd),
+                fmtUsd(x.closingUsd),
+                // A debt that loses value raises the net value: same sign as the bridge line.
+                signed(new D(x.priceChangeUsd).neg().toFixed()),
+              ])}
             />
           </>
         )}

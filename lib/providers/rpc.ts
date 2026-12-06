@@ -80,6 +80,9 @@ export interface RateRead {
 }
 
 const RATE_ABI = parseAbi([
+  "function scaledBalanceOf(address) view returns (uint256)",
+  "function getReserveNormalizedIncome(address) view returns (uint256)",
+  "function getReserveNormalizedVariableDebt(address) view returns (uint256)",
   "function sharesOf(address) view returns (uint256)",
   "function shares(address) view returns (uint256)",
   "function getPooledEthByShares(uint256) view returns (uint256)",
@@ -94,7 +97,12 @@ const SCALE_27 = BigInt(10) ** BigInt(27);
 const SCALE_18 = BigInt(10) ** BigInt(18);
 
 function ratio(raw: bigint, scale: bigint): string {
-  const digits = scale === SCALE_27 ? 27 : 18;
+  return ratioDigits(raw, scale === SCALE_27 ? 27 : 18);
+}
+
+/** raw / 10^digits as an exact decimal string. */
+export function ratioDigits(raw: bigint, digits: number): string {
+  if (digits <= 0) return (raw * BigInt(10) ** BigInt(-digits)).toString();
   const s = raw.toString().padStart(digits + 1, "0");
   const int = s.slice(0, -digits);
   const frac = s.slice(-digits).replace(/0+$/, "");
@@ -118,12 +126,25 @@ export async function stakingReadsAt(
     client.readContract({ address: address as `0x${string}`, abi: RATE_ABI, functionName, args, blockNumber } as never) as Promise<bigint>;
   const entries = await inChunks(assets, 7, async (s): Promise<[string, RateFact | null]> => {
     try {
+      if (s.read.kind === "computed") return [s.key, null];
       if (s.read.kind === "shares") {
         const [shares, perShare] = await Promise.all([call(s.key, s.read.sharesFn, [wallet]), call(s.read.rateContract, s.read.rateFn, [SCALE_27])]);
         return [s.key, { rate: ratio(perShare, SCALE_27), shares }];
       }
-      const raw = s.read.rateFn === "convertToAssets" ? await call(s.key, "convertToAssets", [SCALE_27]) : await call(s.key, s.read.rateFn);
-      return [s.key, { rate: ratio(raw, s.read.rateFn === "convertToAssets" ? SCALE_27 : SCALE_18), shares: null }];
+      if (s.read.kind === "aave") {
+        // Balance = scaled balance x the reserve's normalized index (a ray, 27 decimals).
+        const [shares, index] = await Promise.all([call(s.key, "scaledBalanceOf", [wallet]), call(s.read.pool, s.read.indexFn, [s.underlying])]);
+        return [s.key, { rate: ratio(index, SCALE_27), shares }];
+      }
+      if (s.read.rateFn === "convertToAssets") {
+        // Underlying per share in display units: convertToAssets(1e9 shares) / 1e9 underlying units.
+        const sd = s.decimals ?? 18;
+        const ud = s.underlyingDecimals ?? 18;
+        const raw = await call(s.key, "convertToAssets", [BigInt(10) ** BigInt(sd + 9)]);
+        return [s.key, { rate: ratioDigits(raw, ud + 9), shares: null }];
+      }
+      const raw = await call(s.key, s.read.rateFn);
+      return [s.key, { rate: ratio(raw, SCALE_18), shares: null }];
     } catch {
       const code = await client.getCode({ address: s.key as `0x${string}`, blockNumber }).then(
         (c) => c ?? "0x",
