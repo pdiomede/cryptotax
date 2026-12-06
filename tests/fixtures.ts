@@ -1,4 +1,4 @@
-import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS } from "@/lib/config/tokens";
+import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS, withAssetId } from "@/lib/config/tokens";
 import { D } from "@/lib/decimal";
 import type { PriceBook } from "@/lib/engine/compute";
 import type { AssetInfo, EsInternalTx, EsNormalTx, EsTokenTx, RawWalletData } from "@/lib/types";
@@ -107,8 +107,8 @@ export function coreAssets(): Map<string, AssetInfo> {
 /** Core assets plus a priced meme token and a rebasing token. */
 export function extendedAssets(): Map<string, AssetInfo> {
   const m = coreAssets();
-  m.set(PEPE, { key: PEPE, symbol: "PEPE", name: "Pepe", decimals: 18, address: PEPE, core: false, priceId: `ethereum:${PEPE}` });
-  m.set(STETH, { key: STETH, symbol: "stETH", name: "Lido stETH", decimals: 18, address: STETH, core: false, priceId: `ethereum:${STETH}`, rebasing: true });
+  m.set(PEPE, withAssetId({ key: PEPE, symbol: "PEPE", name: "Pepe", decimals: 18, address: PEPE, core: false, priceId: `ethereum:${PEPE}` }));
+  m.set(STETH, withAssetId({ key: STETH, symbol: "stETH", name: "Lido stETH", decimals: 18, address: STETH, core: false, priceId: `ethereum:${STETH}`, rebasing: true }));
   return m;
 }
 

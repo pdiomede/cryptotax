@@ -6,7 +6,7 @@ import type { Report } from "@/lib/types";
  * (renamed, split or removed files and columns).
  * 2: report id, coverage checks, event ids, full-precision USD, one grain per CSV.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** JSON with object keys sorted at every level, so equal content gives equal text. */
 export function canonicalJson(value: unknown): string {

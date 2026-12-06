@@ -1,5 +1,5 @@
 // Acceptance checks on the consultant's example (examples/consultant/). They run only
-// when the folder holds a schema v2 report.json; the fixture tests cover the same rules.
+// when the folder holds a schema v2 or later report.json; the fixture tests cover the same rules.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToBuffer } from "@react-pdf/renderer";
@@ -31,8 +31,8 @@ describe.runIf(ready)("consultant example snapshot", () => {
     expect(verifyReportId(r)).toBe(true);
   });
 
-  it("reconciles all 8 tracked quantities and still lists the USDC contract outflow", () => {
-    expect(statusLine(r)).toBe("8/8 tracked asset quantities reconcile · 1 item needs classification");
+  it("reconciles all 12 tracked quantities and still lists the USDC contract outflow", () => {
+    expect(statusLine(r)).toBe("12/12 tracked asset quantities reconcile · 1 item needs classification");
     const q = r.review.find((x) => x.details.startsWith("-12.478275 USDC"))!;
     expect(q.classificationStatus).toBe("provisional");
     expect(q.question).toContain("Provisional outflow from tracked assets");

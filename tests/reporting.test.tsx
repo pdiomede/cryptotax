@@ -139,7 +139,7 @@ describe("CSV bundle", () => {
     const r = build();
     const { csv, manifest, files } = bundle(r);
     const balances = csv("balances");
-    expect(balances.map((b) => b.asset)).toEqual(["ETH", "WETH", "USDC", "USDT", "DAI", "EURC", "WBTC", "cbBTC"]);
+    expect(balances.map((b) => b.asset)).toEqual(["ETH", "WETH", "USDC", "USDT", "DAI", "EURC", "WBTC", "cbBTC", "USDS", "USDe", "RLUSD", "PYUSD"]);
     expect(csv("exposures").length).toBe(r.exposures.length);
     expect(csv("gas").some((g) => g.activity === "Total")).toBe(false);
     for (const f of manifest.files) {
@@ -180,8 +180,8 @@ describe("CSV bundle", () => {
     expect(r.summary.reconciled).toBe(true);
     const { csv, manifest } = bundle(r);
     const sum = Object.fromEntries(csv("summary").filter((x) => /^-?\d+(\.\d+)?$/.test(x.value)).map((x) => [x.field, new D(x.value)]));
-    expect(total(csv("balances"), "opening_usd").eq(sum.opening_usd)).toBe(true);
-    expect(total(csv("balances"), "closing_usd").eq(sum.closing_usd)).toBe(true);
+    expect(total(csv("balances"), "opening_usd").eq(sum.tracked_assets_opening_usd)).toBe(true);
+    expect(total(csv("balances"), "closing_usd").eq(sum.tracked_assets_cutoff_usd)).toBe(true);
     expect(total(csv("transfers"), "usd_signed").add(sum.scope_swaps_net_usd).eq(sum.net_external_flows_usd)).toBe(true);
     expect(total(csv("transfers"), "usd", (t) => t.evidence === "likely_staking_rewards").eq(sum.likely_staking_rewards_usd)).toBe(true);
     expect(total(csv("transfers"), "usd", (t) => t.evidence === "returned_principal").eq(sum.returned_staking_principal_usd)).toBe(true);
@@ -189,7 +189,7 @@ describe("CSV bundle", () => {
     expect(total(csv("fees"), "fee_usd").eq(sum.gas_usd)).toBe(true);
     expect(total(csv("fees"), "fee_eth").eq(sum.gas_eth)).toBe(true);
     expect(total(csv("swaps"), "swap_result_usd").eq(sum.swap_results_usd)).toBe(true);
-    expect(sum.period_value_change_usd.eq(sum.closing_usd.sub(sum.opening_usd).sub(sum.net_external_flows_usd))).toBe(true);
+    expect(sum.period_value_change_usd.eq(sum.tracked_assets_cutoff_usd.sub(sum.tracked_assets_opening_usd).sub(sum.net_external_flows_usd))).toBe(true);
     expect(manifest.figureSources.find((f: { figure: string }) => f.figure === "gas_usd").rule).toBe("sum(fees.csv fee_usd)");
     expect(r.bridge.map((b) => b.key)).toEqual(expect.arrayContaining(["inStakingRewards", "inStakingPrincipal"]));
   });
@@ -233,7 +233,7 @@ describe("basis provenance", () => {
 describe("page one and labels", () => {
   it("shows statuses, open questions, the partial period and the renamed headline", async () => {
     const r = build({ endTs: END_TS - 3600, requestedEndTs: END_TS });
-    expect(statusLine(r)).toBe("8/8 tracked asset quantities reconcile \u00b7 No items need classification");
+    expect(statusLine(r)).toBe("12/12 tracked asset quantities reconcile \u00b7 No items need classification");
     const text = await pdfOf(r);
     // Text runs break at line wraps and some punctuation, so compare with spaces collapsed.
     expect(text.replace(/\s+/g, " ")).toContain(statusLine(r));
@@ -251,7 +251,7 @@ describe("page one and labels", () => {
     const raw = sampleWallet();
     raw.tokenTransfers.push({ ...raw.tokenTransfers[1], hash: "0xdeposit2", blockNumber: "130", timeStamp: String(START_TS + 30 * 12), to: "0x7777777777777777777777777777777777777777", value: "12478275" });
     const r = build({ raw, closing: { [USDC]: BigInt(7100) * BigInt(1_000_000) - BigInt(12478275) } });
-    expect(statusLine(r)).toBe("8/8 tracked asset quantities reconcile \u00b7 1 item needs classification");
+    expect(statusLine(r)).toBe("12/12 tracked asset quantities reconcile \u00b7 1 item needs classification");
     const q = r.review[0];
     expect(q.classificationStatus).toBe("provisional");
     expect(q.question).toContain("Provisional outflow from tracked assets");
@@ -298,6 +298,6 @@ describe("page one and labels", () => {
     const assets = text.slice(text.indexOf("Assets held or moved"), text.indexOf("Balance roll-forward"));
     expect(assets).toContain("WETH");
     expect(assets).not.toContain("USDT");
-    expect(text).toContain("no movement: USDT, DAI, EURC, WBTC, cbBTC.");
+    expect(text).toContain("no movement: USDT, DAI, EURC, WBTC, cbBTC, USDS, USDe, RLUSD, PYUSD.");
   }, 30_000);
 });

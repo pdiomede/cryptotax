@@ -35,8 +35,8 @@ export function pdfFacts(text: string): ExportFacts {
     const m = text.match(new RegExp(`(?:^|\\n)${words(label)}\\n([+\\-]?<?\\$[\\d,.]+)`));
     return m ? cents(m[1]) : undefined;
   };
-  f.openingCents = value("Opening value");
-  f.closingCents = value("Closing value");
+  f.openingCents = value("Value of tracked assets at opening") ?? value("Opening value");
+  f.closingCents = value("Value of tracked assets at cutoff") ?? value("Closing value");
   f.netExternalCents = value("Net external flows");
   f.periodChangeCents = value(PERIOD_CHANGE_LABEL) ?? value("Investment result");
   return f;
@@ -61,8 +61,8 @@ export function csvFacts(summaryCsv: string): ExportFacts {
     const v = get(...keys);
     return v === undefined ? undefined : cents(v);
   };
-  f.openingCents = num("opening_usd", "Opening value USD");
-  f.closingCents = num("closing_usd", "Closing value USD");
+  f.openingCents = num("tracked_assets_opening_usd", "opening_usd", "Opening value USD");
+  f.closingCents = num("tracked_assets_cutoff_usd", "closing_usd", "Closing value USD");
   f.netExternalCents = num("net_external_flows_usd", "Net external flows USD (incl. swaps with tokens outside scope)");
   f.periodChangeCents = num("period_value_change_usd", "Investment result USD (change minus net external flows)");
   return f;

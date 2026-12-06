@@ -41,7 +41,7 @@ export const DOCS: DocSection[] = [
     title: "Scope: what totals include",
     blocks: [
       { p: `${CORE_LABEL} (default) counts ${CORE_SYMBOLS_TEXT}. Hover the option to see each coin. Other tokens are listed but not counted; a swap with them shows as value moving in or out of scope.` },
-      { p: "All priced tokens counts every token with a reliable USD price, including airdrops and meme tokens." },
+      { p: "All priced tokens counts every token with a reliable USD price, including airdrops and meme tokens. Tokens are found from the full transfer history, so a holding with no activity in the period is listed too; if that history is incomplete, data coverage says so." },
     ],
   },
   {
@@ -56,6 +56,7 @@ export const DOCS: DocSection[] = [
           "CSV: the button on each table downloads that table.",
           "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
           "Ledger rows have an event id (<tx>:<asset>:<in, out, gas or rebase>) that the swaps, flows, fees and open questions files reference. USD keeps full precision; signed columns are positive into the wallet.",
+          "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
           "Export PDF: page one with statuses and open questions, the main tables, then an appendix with inactive assets, exposures, coverage checks and the ledger.",
         ],
       },
@@ -80,7 +81,7 @@ export const DOCS: DocSection[] = [
     id: "balances",
     group: "Report sections",
     title: "Balance breakdown",
-    blocks: [{ p: `${CORE_SYMBOLS_TEXT} at the start and end date, with quantity, price, USD value and change. Assets with no balance and no activity are hidden unless you show them. Exposure lines group ETH, BTC, USD stablecoins and EUR stablecoins.` }],
+    blocks: [{ p: `${CORE_SYMBOLS_TEXT} at the start and end date, with quantity, price, USD value and change. Assets with no balance and no activity are hidden unless you show them. The headline values are the value of tracked assets at opening and at cutoff, at market prices, so a stablecoin depeg shows up. Exposure lines group ETH, BTC, USD stablecoins, the synthetic dollar USDe and EUR stablecoins.` }],
   },
   {
     id: "rollforward",
@@ -119,7 +120,7 @@ export const DOCS: DocSection[] = [
     id: "ledger",
     group: "Report sections",
     title: "Other tokens and ledger",
-    blocks: [{ p: "Other tokens lists priced tokens outside the core assets and the unpriced (often spam) tokens that are excluded. The ledger has every balance movement with its category, for import into accounting tools." }],
+    blocks: [{ p: "Other tokens lists priced tokens outside the core assets, then the excluded tokens with their reason: unpriced (no reliable quote), unsupported (non-standard or unreadable) or spam and unlisted (no quote). The ledger has every balance movement with its category, for import into accounting tools." }],
   },
   {
     id: "running",

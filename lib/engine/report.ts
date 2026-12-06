@@ -7,9 +7,10 @@ import { Etherscan } from "@/lib/providers/etherscan";
 import { bucket, fetchPrices } from "@/lib/providers/llama";
 import { balancesAt, counterpartyTypes, makeRpcClient, resolveEns } from "@/lib/providers/rpc";
 import { APP_VERSION } from "@/lib/version";
-import type { AssetInfo, CounterpartyType, CoverageCheck, ExclusionReason, Report, Scope, TokenMeta } from "@/lib/types";
+import type { AssetInfo, CounterpartyType, CoverageCheck, Report, Scope } from "@/lib/types";
 import { groupAndClassify } from "./classify";
 import { computeReport, type PriceBook, type PriceQuote } from "./compute";
+import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, type ExcludedToken } from "./discovery";
 import { normalize } from "./normalize";
 
 /** An error caused by the request itself (shown to the user as-is). */
@@ -109,9 +110,20 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   );
   const n = normalize(w, { txs, internals, tokenTransfers, beacon });
 
+  // ---------- Token discovery ----------
+  // All scope: every token the wallet ever received or sent up to the start block, so a
+  // holding with no activity in the period is still found. Core scope reads the core
+  // assets on-chain and needs only the period transfers for the other tokens.
+  const history =
+    req.scope === "all" ? await es.tokentxHistory(w, startBlock, startTs < now - 3600, MAX_DISCOVERY_ROWS) : null;
+  const discovered = discoverTokens(w, history?.rows ?? [], tokenTransfers);
+
   // ---------- Prices ----------
   const coreMap = new Map(CORE_ASSETS.map((a) => [a.key, a]));
-  const candidates = [...n.tokens.keys()].filter((k) => !coreMap.has(k));
+  const candidates = [...discovered.entries()]
+    .filter(([k, d]) => !coreMap.has(k) && isCandidate(d, isRebasing(k, d.meta.symbol)))
+    .map(([k]) => k);
+  coverage.push(discoveryCoverage(history && { rows: history.rows.length, complete: history.complete, error: history.error }, candidates.length));
   const priceIdOf = (k: string) => coreMap.get(k)?.priceId ?? tokenPriceId(k);
 
   const requests = new Map<string, Set<number>>();
@@ -130,27 +142,15 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   const priceMap = await fetchPrices(requests, { cacheBefore: now - 86400 });
 
   // ---------- Universe: core assets + tokens with a reliable price ----------
+  const split = splitByPrice(candidates, discovered, (k) => [...(priceMap.get(tokenPriceId(k))?.values() ?? [])].map((p) => p.confidence), {
+    minConfidence: MIN_PRICE_CONFIDENCE,
+    isRebasing,
+    // Transfer-derived quantities are only meaningful when the whole history was loaded.
+    withQuantities: !!history?.complete,
+  });
   const universe = new Map<string, AssetInfo>(coreMap);
-  const unpriced = new Map<string, TokenMeta & { exclusionReason: ExclusionReason }>();
-  for (const k of candidates) {
-    const meta = n.tokens.get(k)!;
-    const points = [...(priceMap.get(tokenPriceId(k))?.values() ?? [])];
-    if (points.some((p) => p.confidence >= MIN_PRICE_CONFIDENCE)) {
-      universe.set(k, {
-        key: k,
-        symbol: meta.symbol,
-        name: meta.name,
-        decimals: meta.decimals,
-        address: k,
-        core: false,
-        priceId: tokenPriceId(k),
-        rebasing: isRebasing(k, meta.symbol),
-      });
-    } else {
-      // Some price points but none reliable: unpriced. No price at all: spam or unlisted.
-      unpriced.set(k, { ...meta, exclusionReason: points.length > 0 ? "unpriced" : "spam_or_unlisted" });
-    }
-  }
+  for (const a of split.assets) universe.set(a.key, a);
+  const unpriced: Map<string, ExcludedToken> = split.excluded;
   const quote = (asset: string, ts: number): PriceQuote | null => {
     const a = universe.get(asset);
     if (!a) return null;
@@ -168,12 +168,34 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   const opening = openRead.balances;
   const closing = closeRead.balances;
   const unreadNotes: string[] = [];
+  const unsupported = new Set<string>();
   for (const [read, block] of [[openRead, startBlock], [closeRead, endBlock]] as const) {
     for (const k of read.unread) {
-      unreadNotes.push(
-        `${universe.get(k)?.symbol ?? k}: the balance at block ${block} could not be read from the archive node and is counted as 0. Build the report again.`,
-      );
+      const a = universe.get(k);
+      if (a && !a.core) {
+        // A non-core token whose balanceOf keeps failing (after retries): exclude it as unsupported.
+        unsupported.add(k);
+        unreadNotes.push(`${a.symbol}: the balance at block ${block} could not be read, so the token is excluded as unsupported.`);
+      } else {
+        unreadNotes.push(
+          `${a?.symbol ?? k}: the balance at block ${block} could not be read from the archive node and is counted as 0. Build the report again.`,
+        );
+      }
     }
+  }
+  for (const k of unsupported) {
+    const a = universe.get(k)!;
+    const d = discovered.get(k);
+    universe.delete(k);
+    delete opening[k];
+    delete closing[k];
+    unpriced.set(k, {
+      symbol: a.symbol,
+      name: a.name,
+      decimals: a.decimals,
+      exclusionReason: "unsupported",
+      ...(history?.complete && d ? { openingQty: d.openingQty, closingQty: d.closingQty } : {}),
+    });
   }
   coverage.push({
     key: "balances",

@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { CORE_LABEL } from "@/lib/config/tokens";
 import { downloadCsv, downloadSnapshot, downloadZip, type TableId } from "@/lib/export/csv";
 import { etherscanAddress, etherscanBlock, fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { EXTERNAL_CATEGORIES, PERIOD_CHANGE_LABEL } from "@/lib/labels";
-import { classificationStatus, coverageStatus, dataNotes, openQuestions, quantityStatus, statusLine } from "@/lib/status";
+import { CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL } from "@/lib/labels";
+import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
 import type { Report } from "@/lib/types";
 import { useScrollSpy } from "@/lib/useScrollSpy";
 import { AddrLink, AssetLabel, Badge, Button, Empty, Flags, Qty, Section, TableWrap, TxLink, Usd, minus, usePaged } from "./ui";
@@ -282,8 +282,8 @@ function Kpis({ report }: { report: Report }) {
   ].filter(([, v]) => toNum(v) !== 0);
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <Kpi label="Opening value" value={fmtUsd(s.openingUsd)} sub={`at ${report.meta.startDate} prices`} />
-      <Kpi label="Closing value" value={fmtUsd(s.closingUsd)} sub={`change ${minus(fmtUsd(s.changeUsd, { sign: true }))}`} />
+      <Kpi label={OPENING_VALUE_LABEL} value={fmtUsd(s.openingUsd)} sub={`at ${report.meta.startDate} prices`} />
+      <Kpi label={CLOSING_VALUE_LABEL} value={fmtUsd(s.closingUsd)} sub={`change ${minus(fmtUsd(s.changeUsd, { sign: true }))}`} />
       <Kpi
         label="Net external flows"
         flow
@@ -737,6 +737,7 @@ function Gas({ report, csv, csvFees, csvFailed }: { report: Report; csv: React.R
 }
 
 function Tokens({ report, csv, csvUnpriced }: { report: Report; csv: React.ReactNode; csvUnpriced: React.ReactNode }) {
+  const excluded = excludedTokensShown(report);
   return (
     <Section
       id="tokens"
@@ -749,7 +750,7 @@ function Tokens({ report, csv, csvUnpriced }: { report: Report; csv: React.React
       actions={<>{report.otherTokens.length > 0 && csv}{report.unpricedTokens.length > 0 && csvUnpriced}</>}
     >
       {report.otherTokens.length === 0 ? (
-        <Empty>No other priced tokens moved in this period.</Empty>
+        <Empty>No other priced tokens held or moved in this period.</Empty>
       ) : (
         <TableWrap>
           <table className="data">
@@ -781,15 +782,41 @@ function Tokens({ report, csv, csvUnpriced }: { report: Report; csv: React.React
         </TableWrap>
       )}
       {report.unpricedTokens.length > 0 && (
-        <div className="border-t border-line px-4 py-3 text-xs text-ink-2 sm:px-5">
-          <span className="font-medium">Unpriced tokens excluded ({report.unpricedTokens.length}): </span>
-          {report.unpricedTokens.slice(0, 40).map((t, i) => (
-            <span key={t.asset}>
-              {i > 0 && ", "}
-              <a href={etherscanAddress(t.asset)} target="_blank" rel="noopener noreferrer">{t.symbol}</a>
-            </span>
-          ))}
-          {report.unpricedTokens.length > 40 && <span> and {report.unpricedTokens.length - 40} more (see CSV)</span>}
+        <div className="border-t border-line">
+          <p className="px-4 pt-3 pb-3 text-xs text-ink-2 sm:px-5">
+            <span className="font-medium">Excluded from totals ({report.unpricedTokens.length}).</span> Quantities are summed from transfers, not read on-chain; n/a when the full history was not loaded or the transfers are spoofed.
+            {excluded.idleSpam > 0 && ` ${excluded.idleSpam} spam or unlisted token(s) with no activity in the period are only in the CSV.`}
+          </p>
+          {excluded.shown.length > 0 && (
+            <TableWrap>
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Reason</th>
+                    <th className="r">Start qty</th>
+                    <th className="r">End qty</th>
+                    <th className="r">Movements</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {excluded.shown.slice(0, 40).map((t) => (
+                    <tr key={t.asset}>
+                      <td>
+                        <a href={etherscanAddress(t.asset)} target="_blank" rel="noopener noreferrer">{t.symbol}</a>{" "}
+                        <span className="text-xs text-ink-2">{t.name}</span>
+                      </td>
+                      <td className="text-ink-2">{EXCLUSION_LABEL[t.exclusionReason]}</td>
+                      <td className="r"><Qty v={t.openingQty} muted /></td>
+                      <td className="r"><Qty v={t.closingQty} muted /></td>
+                      <td className="r num">{t.movements}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableWrap>
+          )}
+          {excluded.shown.length > 40 && <p className="px-4 pb-3 text-xs text-ink-2 sm:px-5">And {excluded.shown.length - 40} more (see the CSV).</p>}
         </div>
       )}
     </Section>

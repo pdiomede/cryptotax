@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import { useRef, type KeyboardEvent } from "react";
+import { AssetIcon } from "@/components/report/ui";
 import { CORE_ASSETS, CORE_LABEL } from "@/lib/config/tokens";
 import type { Scope } from "@/lib/types";
 
@@ -53,7 +53,7 @@ export function ScopeSwitch({ value, onChange }: { value: Scope; onChange: (v: S
               <span className="coin-grid">
                 {CORE_ASSETS.map((a) => (
                   <span key={a.key} className="coin-row">
-                    {a.icon && <Image src={a.icon} alt="" width={20} height={20} unoptimized className="asset-icon" />}
+                    <AssetIcon asset={a.key} symbol={a.symbol} size={20} />
                     <span className="coin-symbol">{a.symbol}</span>
                     <span className="coin-name">{a.name}</span>
                   </span>

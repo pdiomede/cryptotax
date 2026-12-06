@@ -1,6 +1,6 @@
 import { CORE_ASSETS, ETH_KEY, EXPOSURE_GROUPS, STABLE_SYMBOLS, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { D, type Dec, ZERO, fromRaw, str, sum } from "@/lib/decimal";
-import { BASIS_NOTE, CATEGORY_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
+import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
 import { fmtDate, fmtDateIso, fmtQty, shortAddr } from "@/lib/format";
 import { SCHEMA_VERSION, computeReportId } from "@/lib/snapshot";
 import { type ConsumeResult, LotBook } from "./lots";
@@ -54,7 +54,8 @@ export interface ComputeInput {
   /** Every priced asset (core + priced tokens), by key. */
   assets: Map<string, AssetInfo>;
   /** Tokens seen in the period that have no reliable price, with why they are excluded. */
-  unpricedTokens: Map<string, TokenMeta & { exclusionReason?: ExclusionReason }>;
+  /** Excluded tokens. Quantities (raw units) are summed from Transfer events when the history was loaded. */
+  unpricedTokens: Map<string, TokenMeta & { exclusionReason?: ExclusionReason; openingQty?: bigint; closingQty?: bigint }>;
   groups: TxGroup[];
   opening: Record<string, bigint>;
   closing: Record<string, bigint>;
@@ -90,7 +91,8 @@ export function methodNotes(scope: Scope): string[] {
     "Opening and closing balances are read from an archive node at the last block before each boundary, so they are exact on-chain values, not reconstructed.",
     scope === "core"
       ? `Scope: the ${CORE_ASSETS.length} core assets (${CORE_SYMBOLS_TEXT}). Other tokens are listed but do not count in totals; a swap between a core asset and another token moves value in or out of scope and is shown on its own bridge line.`
-      : "Scope: every token with a reliable USD price. Unpriced tokens (spam, unlisted, many LP tokens) are listed separately and excluded.",
+      : "Scope: every token with a reliable USD price. Tokens are found from the wallet's full token transfer history up to the end block, so a holding with no activity in the period is still listed. Unpriced, unsupported and spam tokens are listed separately and excluded.",
+    "Every asset is identified by chain id and contract address (CAIP-19, for example eip155:1/erc20:0x...); native ETH is eip155:1/slip44:60.",
     "Every balance change in between is grouped by transaction and classified from the wallet's net change per asset (gas excluded).",
     "External flows (transfers in and out, contract inflows and outflows, staking withdrawals) are separated from the period value change, so deposits never count as gains.",
     "Inflows are split by evidence: staking withdrawals under 32 ETH are partial withdrawals (likely staking rewards), 32 ETH or more is a full withdrawal (returned principal). The validator's status is not checked. Other contract inflows stay unresolved until reviewed.",
@@ -106,7 +108,7 @@ export function methodNotes(scope: Scope): string[] {
 }
 
 export const SOURCES = [
-  "Etherscan V2 API: transactions, internal transactions, token transfers, beacon withdrawals, date to block",
+  "Etherscan V2 API: transactions, internal transactions, token transfers (the full history in the all-tokens scope), beacon withdrawals, date to block",
   "Ethereum archive node (Alchemy): balances and block hashes at the start and end blocks, counterparty code checks",
   "DefiLlama coins API: historical USD prices",
 ];
@@ -708,7 +710,7 @@ export function computeReport(input: ComputeInput): Report {
   const periodChange = v1.sub(v0).sub(netExternal);
 
   const bridge: BridgeLine[] = [
-    { key: "opening", label: "Opening value (start-date prices)", usd: str(v0), kind: "start" },
+    { key: "opening", label: `${OPENING_VALUE_LABEL} (start-date prices)`, usd: str(v0), kind: "start" },
     { key: "inEoa", label: "Transfers in from wallets", usd: str(inEoa), kind: "delta" },
   ];
   if (!inStakingRewards.isZero()) {
@@ -732,7 +734,7 @@ export function computeReport(input: ComputeInput): Report {
     });
   }
   bridge.push(
-    { key: "beforeResult", label: "Opening value plus net external flows", usd: str(v0.add(netExternal)), kind: "subtotal" },
+    { key: "beforeResult", label: "Value at opening plus net external flows", usd: str(v0.add(netExternal)), kind: "subtotal" },
     { key: "realized", label: "Swap results vs. FIFO basis", usd: str(realized), kind: "delta", note: "Each swap shows whether it used period-basis or in-period lots." },
     { key: "unrealized", label: "Unrealized P&L on holdings at end", usd: str(unrealized), kind: "delta" },
     { key: "gas", label: "Gas fees", usd: str(gasFmv.neg()), kind: "delta" },
@@ -755,7 +757,7 @@ export function computeReport(input: ComputeInput): Report {
       kind: "delta",
       note: "Value of on-chain balance not explained by captured flows. Should be 0.",
     },
-    { key: "closing", label: "Closing value (end-date prices)", usd: str(v1), kind: "end" },
+    { key: "closing", label: `${CLOSING_VALUE_LABEL} (cutoff prices)`, usd: str(v1), kind: "end" },
   );
 
   const bridgeSum = v0.add(netExternal).add(realized).add(unrealized).sub(gasFmv).add(holding).add(rebaseUsd).add(gap);
@@ -818,8 +820,8 @@ export function computeReport(input: ComputeInput): Report {
         name: info(k).name,
         openingQty: b.openingQty,
         closingQty: b.closingQty,
-        openingUsd: b.openingUsd ?? "0",
-        closingUsd: b.closingUsd ?? "0",
+        openingUsd: b.openingUsd,
+        closingUsd: b.closingUsd,
         movements: otherCounts.get(k) ?? 0,
         inScope: inScope(k),
       };
@@ -827,9 +829,21 @@ export function computeReport(input: ComputeInput): Report {
     .filter((r) => r.movements > 0 || r.openingQty !== "0" || r.closingQty !== "0");
 
   const unpricedTokens: UnpricedTokenRow[] = [...input.unpricedTokens.entries()]
-    .map(([k, m]) => ({ asset: k, symbol: m.symbol, name: m.name, movements: unpricedCounts.get(k) ?? 0, exclusionReason: m.exclusionReason ?? "spam_or_unlisted" }))
-    .filter((r) => r.movements > 0)
-    .sort((a, b) => b.movements - a.movements);
+    .map(([k, m]) => {
+      const raw = (v: bigint | undefined) => (v === undefined ? null : str(new D(v.toString()).div(new D(10).pow(m.decimals))));
+      return {
+        asset: k,
+        symbol: m.symbol,
+        name: m.name,
+        movements: unpricedCounts.get(k) ?? 0,
+        exclusionReason: m.exclusionReason ?? "spam_or_unlisted",
+        openingQty: raw(m.openingQty),
+        closingQty: raw(m.closingQty),
+      };
+    })
+    // Moved in the period, held at either boundary (an inactive holding), or held by an unknown amount.
+    .filter((r) => r.movements > 0 || r.openingQty === null || r.closingQty === null || r.openingQty !== "0" || r.closingQty !== "0")
+    .sort((a, b) => b.movements - a.movements || a.symbol.localeCompare(b.symbol));
 
   const gasOrder = ["Swaps", "Transfers", "Wrap and unwrap", "Contract inflows and outflows", "Approvals and other calls", "Failed transactions", "Unpriced token activity", "Other"];
   const byCategory = [...gasByGroup.entries()]
@@ -869,9 +883,16 @@ export function computeReport(input: ComputeInput): Report {
     },
     {
       key: "unpriced_tokens",
-      label: "Unpriced tokens excluded",
+      label: "Unpriced and unsupported tokens excluded",
       status: "complete",
-      detail: unpricedTokens.length === 0 ? "No unpriced tokens moved" : `${unpricedTokens.length} unpriced token(s) excluded from totals`,
+      detail:
+        unpricedTokens.length === 0
+          ? "No excluded tokens"
+          : (["unpriced", "unsupported", "spam_or_unlisted"] as const)
+              .map((reason) => [reason, unpricedTokens.filter((t) => t.exclusionReason === reason).length] as const)
+              .filter(([, n]) => n > 0)
+              .map(([reason, n]) => `${n} ${reason}`)
+              .join(", ") + " excluded from totals",
       count: unpricedTokens.length,
       messages: [],
     },

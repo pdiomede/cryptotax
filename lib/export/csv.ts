@@ -1,4 +1,4 @@
-import { CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
+import { CHAIN_ID, CORE_LABEL, CORE_SYMBOLS_TEXT, assetIdOf } from "@/lib/config/tokens";
 import { fmtDateIso } from "@/lib/format";
 import { PRICE_SOURCE } from "@/lib/labels";
 import { classificationStatus, coverageStatus, quantityStatus } from "@/lib/status";
@@ -36,6 +36,7 @@ const iso = (ts: number | null) => (ts === null ? "" : fmtDateIso(ts));
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 const neg = (v: string | null) => (v === null ? null : v === "0" ? "0" : v.startsWith("-") ? v.slice(1) : `-${v}`);
 const tokenAddress = (asset: string) => (asset === "ETH" ? "" : asset);
+const assetId = (asset: string) => assetIdOf(asset);
 
 /**
  * Every report table, one grain per file, with full-precision values. Every file
@@ -61,6 +62,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ["wallet", m.wallet],
         ["ens", m.ensName ?? ""],
         ["chain", m.chain],
+        ["chain_id", CHAIN_ID],
         ["currency", m.currency],
         ["scope", m.scope === "core" ? `${CORE_LABEL} (${CORE_SYMBOLS_TEXT})` : "All priced tokens"],
         ["start_date_utc", m.startDate],
@@ -75,8 +77,8 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ["quantities_status", quantityStatus(r)],
         ["classification_status", classificationStatus(r)],
         ["data_coverage", coverageStatus(r).level],
-        ["opening_usd", s.openingUsd],
-        ["closing_usd", s.closingUsd],
+        ["tracked_assets_opening_usd", s.openingUsd],
+        ["tracked_assets_cutoff_usd", s.closingUsd],
         ["change_usd", s.changeUsd],
         ["transfers_in_usd", s.transfersInUsd],
         ["likely_staking_rewards_usd", s.stakingRewardsUsd],
@@ -104,8 +106,8 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "balances",
       title: "Balance breakdown",
       role: "per_asset",
-      headers: ["report_id", "asset", "token_address", "active", "opening_qty", "opening_price_usd", "opening_usd", "closing_qty", "closing_price_usd", "closing_usd", "change_qty", "change_usd", "price_source"],
-      rows: withId(r.balances.map((b) => [b.symbol, tokenAddress(b.asset), yesNo(b.active), b.openingQty, b.openingPrice, b.openingUsd, b.closingQty, b.closingPrice, b.closingUsd, b.deltaQty, b.deltaUsd, PRICE_SOURCE])),
+      headers: ["report_id", "asset", "token_address", "asset_id", "active", "opening_qty", "opening_price_usd", "opening_usd", "closing_qty", "closing_price_usd", "closing_usd", "change_qty", "change_usd", "price_source"],
+      rows: withId(r.balances.map((b) => [b.symbol, tokenAddress(b.asset), assetId(b.asset), yesNo(b.active), b.openingQty, b.openingPrice, b.openingUsd, b.closingQty, b.closingPrice, b.closingUsd, b.deltaQty, b.deltaUsd, PRICE_SOURCE])),
     },
     exposures: {
       id: "exposures",
@@ -118,8 +120,8 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "rollforward",
       title: "Balance roll-forward",
       role: "per_asset_reconciliation",
-      headers: ["report_id", "asset", "token_address", "opening", "transfers_in", "transfers_out", "contract_in", "contract_out", "swap_buys", "swap_sells", "wrap_unwrap", "gas", "rebase", "computed_closing", "onchain_closing", "difference", "difference_usd"],
-      rows: withId(r.rollforward.map((x) => [x.symbol, tokenAddress(x.asset), x.opening, x.transfersIn, x.transfersOut, x.contractIn, x.contractOut, x.swapIn, x.swapOut, x.wrapNet, x.gas, x.rebase, x.computedClosing, x.onchainClosing, x.difference, x.differenceUsd])),
+      headers: ["report_id", "asset", "token_address", "asset_id", "opening", "transfers_in", "transfers_out", "contract_in", "contract_out", "swap_buys", "swap_sells", "wrap_unwrap", "gas", "rebase", "computed_closing", "onchain_closing", "difference", "difference_usd"],
+      rows: withId(r.rollforward.map((x) => [x.symbol, tokenAddress(x.asset), assetId(x.asset), x.opening, x.transfersIn, x.transfersOut, x.contractIn, x.contractOut, x.swapIn, x.swapOut, x.wrapNet, x.gas, x.rebase, x.computedClosing, x.onchainClosing, x.difference, x.differenceUsd])),
     },
     value_bridge: {
       id: "value_bridge",
@@ -141,7 +143,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "transfers",
       title: "External flows",
       role: "per_external_flow",
-      headers: ["report_id", "event_id", "date_utc", "tx_hash", "direction", "category", "category_label", "evidence", "asset", "token_address", "qty", "qty_signed", "price_usd", "usd", "usd_signed", "counterparty", "counterparty_type", "fifo_cost_usd", "price_change_since_cost_usd", "basis_source", "classification_status", "flags"],
+      headers: ["report_id", "event_id", "date_utc", "tx_hash", "direction", "category", "category_label", "evidence", "asset", "token_address", "asset_id", "qty", "qty_signed", "price_usd", "usd", "usd_signed", "counterparty", "counterparty_type", "fifo_cost_usd", "price_change_since_cost_usd", "basis_source", "classification_status", "flags"],
       rows: withId(
         r.transfers.map((x) => [
           x.eventId,
@@ -153,6 +155,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           x.evidence,
           x.symbol,
           tokenAddress(x.asset),
+          assetId(x.asset),
           x.qty,
           x.direction === "in" ? x.qty : neg(x.qty),
           x.priceUsd,
@@ -202,21 +205,21 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "other_tokens",
       title: "Other priced tokens",
       role: "per_other_token",
-      headers: ["report_id", "symbol", "name", "token_address", "opening_qty", "opening_usd", "closing_qty", "closing_usd", "movements", "counted_in_totals", "exclusion_reason"],
-      rows: withId(r.otherTokens.map((t) => [t.symbol, t.name, t.asset, t.openingQty, t.openingUsd, t.closingQty, t.closingUsd, t.movements, yesNo(t.inScope), t.inScope ? "none" : "out_of_scope"])),
+      headers: ["report_id", "symbol", "name", "token_address", "asset_id", "opening_qty", "opening_usd", "closing_qty", "closing_usd", "movements", "counted_in_totals", "exclusion_reason"],
+      rows: withId(r.otherTokens.map((t) => [t.symbol, t.name, t.asset, assetId(t.asset), t.openingQty, t.openingUsd, t.closingQty, t.closingUsd, t.movements, yesNo(t.inScope), t.inScope ? "none" : "out_of_scope"])),
     },
     unpriced_tokens: {
       id: "unpriced_tokens",
-      title: "Unpriced tokens (excluded)",
+      title: "Unpriced and unsupported tokens (excluded)",
       role: "per_excluded_token",
-      headers: ["report_id", "symbol", "name", "token_address", "movements", "exclusion_reason"],
-      rows: withId(r.unpricedTokens.map((t) => [t.symbol, t.name, t.asset, t.movements, t.exclusionReason])),
+      headers: ["report_id", "symbol", "name", "token_address", "asset_id", "opening_qty_from_transfers", "closing_qty_from_transfers", "movements", "exclusion_reason"],
+      rows: withId(r.unpricedTokens.map((t) => [t.symbol, t.name, t.asset, assetId(t.asset), t.openingQty, t.closingQty, t.movements, t.exclusionReason])),
     },
     ledger: {
       id: "ledger",
       title: "Ledger",
       role: "per_event",
-      headers: ["report_id", "event_id", "date_utc", "block", "tx_hash", "category", "category_label", "asset", "token_address", "qty_signed", "price_usd", "usd_signed", "price_source", "price_quote_ts_utc", "price_confidence", "basis_source", "classification_status", "exclusion_reason", "counted_in_totals", "counterparty", "counterparty_type", "venue", "flags"],
+      headers: ["report_id", "event_id", "date_utc", "block", "tx_hash", "category", "category_label", "asset", "token_address", "asset_id", "qty_signed", "price_usd", "usd_signed", "price_source", "price_quote_ts_utc", "price_confidence", "basis_source", "classification_status", "exclusion_reason", "counted_in_totals", "counterparty", "counterparty_type", "venue", "flags"],
       rows: withId(
         r.ledger.map((x) => [
           x.eventId,
@@ -227,6 +230,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           x.categoryLabel,
           x.symbol,
           tokenAddress(x.asset),
+          assetId(x.asset),
           x.qty,
           x.priceUsd,
           x.usd,
@@ -272,14 +276,14 @@ export function fileBase(r: Report): string {
 export function figureSources(r: Report) {
   const others = r.meta.scope === "all" ? " + sum(other_tokens.csv <col> where counted_in_totals = yes)" : "";
   return [
-    { figure: "opening_usd", value: r.summary.openingUsd, file: "balances.csv", column: "opening_usd", rule: `sum(balances.csv opening_usd)${others.replace("<col>", "opening_usd")}` },
-    { figure: "closing_usd", value: r.summary.closingUsd, file: "balances.csv", column: "closing_usd", rule: `sum(balances.csv closing_usd)${others.replace("<col>", "closing_usd")}` },
+    { figure: "tracked_assets_opening_usd", value: r.summary.openingUsd, file: "balances.csv", column: "opening_usd", rule: `sum(balances.csv opening_usd)${others.replace("<col>", "opening_usd")}` },
+    { figure: "tracked_assets_cutoff_usd", value: r.summary.closingUsd, file: "balances.csv", column: "closing_usd", rule: `sum(balances.csv closing_usd)${others.replace("<col>", "closing_usd")}` },
     { figure: "inflows_usd", value: r.summary.inflowsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where direction = in)" },
     { figure: "likely_staking_rewards_usd", value: r.summary.stakingRewardsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where evidence = likely_staking_rewards)" },
     { figure: "unresolved_inflows_usd", value: r.summary.unresolvedInflowsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where evidence = unresolved)" },
     { figure: "outflows_usd", value: r.summary.outflowsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where direction = out)" },
     { figure: "net_external_flows_usd", value: r.summary.netExternalUsd, file: "transfers.csv", column: "usd_signed", rule: "sum(transfers.csv usd_signed) + summary.csv scope_swaps_net_usd" },
-    { figure: "period_value_change_usd", value: r.summary.periodChangeUsd, file: "summary.csv", column: "value", rule: "closing_usd - opening_usd - net_external_flows_usd" },
+    { figure: "period_value_change_usd", value: r.summary.periodChangeUsd, file: "summary.csv", column: "value", rule: "tracked_assets_cutoff_usd - tracked_assets_opening_usd - net_external_flows_usd" },
     { figure: "swap_results_usd", value: r.summary.realizedUsd, file: "swaps.csv", column: "swap_result_usd", rule: "sum(swaps.csv swap_result_usd)" },
     { figure: "gas_usd", value: r.summary.gasUsd, file: "fees.csv", column: "fee_usd", rule: "sum(fees.csv fee_usd)" },
     { figure: "gas_eth", value: r.summary.gasEth, file: "fees.csv", column: "fee_eth", rule: "sum(fees.csv fee_eth)" },

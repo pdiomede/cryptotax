@@ -8,14 +8,14 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 
 ## Features
 
-- **Balances** of ETH, WETH, USDC, USDT, DAI, EURC, WBTC and cbBTC at the start and end date, read from an archive node.
+- **Balances** of the 12 core assets (ETH, WETH, USDC, USDT, DAI, EURC, WBTC, cbBTC, USDS, USDe, RLUSD, PYUSD) at the start and end date, read from an archive node. Each asset is identified by chain id and contract address.
 - **Roll-forward** per asset: opening plus every flow equals closing, checked against the chain.
 - **Page one statuses**: quantities reconciled, items that need classification, data coverage.
 - **Open questions**: review items largest first, each with the question to answer.
 - **Value bridge**: external flows (inflows split by evidence) separated from the period value change.
 - **Swaps** with venue, FIFO cost basis and a result labeled by basis (period or in-period).
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
-- **Scope**: core 8 assets (default) or all priced tokens, with coin logos in the report and PDF.
+- **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
 - **Exports**: a JSON snapshot, CSV per table or a ZIP bundle with a manifest, and a PDF. All carry the same report ID.
 
 ## Setup
@@ -48,7 +48,7 @@ The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter
 
 Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
 
-CSV bundle (schema v2), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+CSV bundle (schema v3), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
 
 | File | One row per |
 |---|---|
@@ -56,8 +56,10 @@ CSV bundle (schema v2), one grain per file. USD is kept at full precision; signe
 | `balances.csv`, `exposures.csv`, `rollforward.csv` | asset, exposure group, asset |
 | `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas or rebase>`), price source and time, basis source, classification status, exclusion reason |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
-| `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token |
+| `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
 | `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
+
+Changed in schema v3: `asset_id` column (CAIP-19, for example `eip155:1/erc20:0x...`), `chain_id` and `tracked_assets_opening_usd` / `tracked_assets_cutoff_usd` in the summary, quantities and the new `unsupported` reason in `unpriced_tokens.csv`, a `token_discovery` coverage check.
 
 Changed in schema v2: snake_case headers, `report_id` column, totals moved from `balances.csv` to `summary.csv`, exposures in their own file, `warnings.txt` replaced by coverage checks in the manifest, new `fees.csv`.
 
@@ -87,14 +89,14 @@ The app saves API responses for past data in `.cache/` (project folder, git-igno
 ## How it works
 
 1. Dates are UTC: start at 00:00:00, end at 23:59:59. Each maps to the last block before it.
-2. Balances at both blocks come from the archive node; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama.
+2. Balances at both blocks come from the archive node; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama, per contract, so a stablecoin depeg shows up. With all priced tokens, tokens are discovered from the full transfer history; an incomplete history is shown as a coverage gap.
 3. Each transaction is classified from the wallet's net change per asset: swap, wrap, transfer, contract flow, staking withdrawal, failed.
 4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH is not a disposal.
 5. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
 6. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
 
 ```
-Period value change after external and scope flows = Closing value - Opening value - Net external flows
+Period value change after external and scope flows = Value of tracked assets at cutoff - Value of tracked assets at opening - Net external flows
 ```
 
 ## Test

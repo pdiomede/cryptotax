@@ -17,6 +17,10 @@ export interface AssetInfo {
   rebasing?: boolean;
   /** Logo in public/ (core assets only). */
   icon?: string;
+  /** EIP-155 chain id (1 = Ethereum mainnet). */
+  chainId: number;
+  /** CAIP-19 id: "eip155:1/slip44:60" for ETH, "eip155:1/erc20:<address>" for tokens. */
+  assetId: string;
 }
 
 /** core: only the core assets (CORE_ASSETS) count in totals. all: every priced token. */
@@ -218,6 +222,7 @@ export type CoverageKey =
   | "etherscan_lists"
   | "beacon_withdrawals"
   | "counterparty_check"
+  | "token_discovery"
   | "balances"
   | "prices"
   | "unpriced_tokens"
@@ -240,7 +245,12 @@ export type BasisSource = "period" | "in-period" | "mixed" | "shortfall";
 
 export type ClassificationStatus = "confirmed" | "provisional" | "needs_review";
 
-export type ExclusionReason = "none" | "out_of_scope" | "unpriced" | "spam_or_unlisted";
+/**
+ * Why an asset is not valued: none (valued), out_of_scope (priced, outside the scope),
+ * unpriced (quotes exist, none reliable), unsupported (non-standard token or a balance
+ * that cannot be read), spam_or_unlisted (no quote at all).
+ */
+export type ExclusionReason = "none" | "out_of_scope" | "unpriced" | "unsupported" | "spam_or_unlisted";
 
 /** Evidence behind an inflow that did not come from a trade. */
 export type InflowEvidence = "transfer" | "likely_staking_rewards" | "returned_principal" | "unresolved";
@@ -448,8 +458,9 @@ export interface OtherTokenRow {
   name: string;
   openingQty: Num;
   closingQty: Num;
-  openingUsd: Num;
-  closingUsd: Num;
+  /** Null when the price is missing (never a silent 0). */
+  openingUsd: Num | null;
+  closingUsd: Num | null;
   movements: number;
   inScope: boolean;
 }
@@ -460,6 +471,9 @@ export interface UnpricedTokenRow {
   name: string;
   movements: number;
   exclusionReason: ExclusionReason;
+  /** Summed from Transfer events (not read on-chain). Null when the history was not loaded. */
+  openingQty: Num | null;
+  closingQty: Num | null;
 }
 
 export interface LedgerRow {

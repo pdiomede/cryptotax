@@ -3,8 +3,19 @@ import type { AssetInfo } from "@/lib/types";
 export const ETH_KEY = "ETH";
 export const WETH_ADDRESS = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
 
-/** The core assets the balance breakdown always reports, in display order. */
-export const CORE_ASSETS: AssetInfo[] = [
+export const CHAIN_ID = 1;
+
+/** CAIP-19 asset id: "eip155:1/slip44:60" for native ETH, "eip155:1/erc20:<address>" for tokens. */
+export function assetIdOf(key: string): string {
+  return key === ETH_KEY ? `eip155:${CHAIN_ID}/slip44:60` : `eip155:${CHAIN_ID}/erc20:${key.toLowerCase()}`;
+}
+
+/** Every asset in a report gets the chain id and its CAIP-19 id. */
+export function withAssetId<T extends { key: string }>(a: T): T & { chainId: number; assetId: string } {
+  return { ...a, chainId: CHAIN_ID, assetId: assetIdOf(a.key) };
+}
+
+const CORE_LIST: Omit<AssetInfo, "chainId" | "assetId">[] = [
   {
     key: ETH_KEY,
     symbol: "ETH",
@@ -86,7 +97,49 @@ export const CORE_ASSETS: AssetInfo[] = [
     priceId: "ethereum:0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
     icon: "/cbbtc.png",
   },
+  // Verified 2026-12-06: on-chain symbol, name and decimals, plus the issuer's own source
+  // (Sky chainlog, Ethena key addresses, Ripple docs, Paxos pyusd-contract README).
+  // RLUSD and PYUSD are proxies: use these addresses, never the implementation contracts.
+  {
+    key: "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+    symbol: "USDS",
+    name: "USDS Stablecoin",
+    decimals: 18,
+    address: "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+    core: true,
+    priceId: "ethereum:0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+  },
+  {
+    key: "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
+    symbol: "USDe",
+    name: "Ethena USDe",
+    decimals: 18,
+    address: "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
+    core: true,
+    priceId: "ethereum:0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
+  },
+  {
+    key: "0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
+    symbol: "RLUSD",
+    name: "Ripple USD",
+    decimals: 18,
+    address: "0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
+    core: true,
+    priceId: "ethereum:0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
+  },
+  {
+    key: "0x6c3ea9036406852006290770bedfcaba0e23a0e8",
+    symbol: "PYUSD",
+    name: "PayPal USD",
+    decimals: 6,
+    address: "0x6c3ea9036406852006290770bedfcaba0e23a0e8",
+    core: true,
+    priceId: "ethereum:0x6c3ea9036406852006290770bedfcaba0e23a0e8",
+  },
 ];
+
+/** The core assets the balance breakdown always reports, in display order. */
+export const CORE_ASSETS: AssetInfo[] = CORE_LIST.map(withAssetId);
 
 export const CORE_KEYS = new Set(CORE_ASSETS.map((a) => a.key));
 
@@ -105,15 +158,24 @@ export function assetIcon(key: string): string | undefined {
   return ICONS.get(key.toLowerCase() === ETH_KEY.toLowerCase() ? ETH_KEY : key.toLowerCase());
 }
 
-/** Economic exposure groups shown under the balance breakdown. */
-export const EXPOSURE_GROUPS: { label: string; symbols: string[] }[] = [
-  { label: "ETH exposure (ETH + WETH)", symbols: ["ETH", "WETH"] },
-  { label: "BTC exposure (WBTC + cbBTC)", symbols: ["WBTC", "cbBTC"] },
-  { label: "USD stablecoins (USDC + USDT + DAI)", symbols: ["USDC", "USDT", "DAI"] },
-  { label: "EUR stablecoins (EURC)", symbols: ["EURC"] },
+/**
+ * Economic exposure groups shown under the balance breakdown. The label lists the
+ * symbols, so it always matches the group. USDe is a synthetic dollar (backed by
+ * hedged crypto positions, not fiat reserves), so it is not grouped with stablecoins.
+ */
+const GROUPS: { name: string; symbols: string[] }[] = [
+  { name: "ETH exposure", symbols: ["ETH", "WETH"] },
+  { name: "BTC exposure", symbols: ["WBTC", "cbBTC"] },
+  { name: "USD stablecoins", symbols: ["USDC", "USDT", "DAI", "USDS", "RLUSD", "PYUSD"] },
+  { name: "Synthetic dollar", symbols: ["USDe"] },
+  { name: "EUR stablecoins", symbols: ["EURC"] },
 ];
+export const EXPOSURE_GROUPS: { label: string; symbols: string[] }[] = GROUPS.map((g) => ({
+  label: `${g.name} (${g.symbols.join(" + ")})`,
+  symbols: g.symbols,
+}));
 
-export const STABLE_SYMBOLS = new Set(["USDC", "USDT", "DAI", "EURC", "USDS", "PYUSD", "FDUSD", "USDe", "GHO", "crvUSD", "FRAX", "LUSD"]);
+export const STABLE_SYMBOLS = new Set(["USDC", "USDT", "DAI", "EURC", "USDS", "RLUSD", "PYUSD", "FDUSD", "USDe", "GHO", "crvUSD", "FRAX", "LUSD"]);
 
 /**
  * Symbols that usually mean a receipt or LP token rather than a plain asset.

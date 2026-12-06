@@ -18,11 +18,12 @@ export function classificationStatus(r: Report): string {
 export type CoverageLevel = "Complete" | "Partial" | "Unavailable";
 
 /** Checks that describe the data itself (reconciliation and exclusions have their own status). */
-const DATA_CHECKS = new Set<CoverageCheck["key"]>(["period", "etherscan_lists", "beacon_withdrawals", "counterparty_check", "balances", "prices"]);
+const DATA_CHECKS = new Set<CoverageCheck["key"]>(["period", "etherscan_lists", "beacon_withdrawals", "counterparty_check", "token_discovery", "balances", "prices"]);
 
 export function coverageStatus(r: Report): { level: CoverageLevel; gaps: CoverageCheck[] } {
   const checks = r.coverage.filter((c) => DATA_CHECKS.has(c.key));
-  const gaps = checks.filter((c) => c.status !== "complete");
+  // A skipped check (by design for the scope) is not a gap.
+  const gaps = checks.filter((c) => c.status === "partial" || c.status === "unavailable");
   const level: CoverageLevel = gaps.some((c) => c.status === "unavailable") ? "Unavailable" : gaps.length > 0 ? "Partial" : "Complete";
   return { level, gaps };
 }
@@ -35,6 +36,16 @@ export function statusLine(r: Report): string {
 /** Human-readable data notes from every coverage check. */
 export function dataNotes(r: Report): string[] {
   return r.coverage.flatMap((c) => c.messages);
+}
+
+/**
+ * Excluded tokens worth showing on screen and in the PDF: anything that moved in the
+ * period, plus unpriced or unsupported holdings. Idle spam airdrops are only counted
+ * (the CSV keeps every row).
+ */
+export function excludedTokensShown(r: Report): { shown: Report["unpricedTokens"]; idleSpam: number } {
+  const shown = r.unpricedTokens.filter((t) => t.movements > 0 || t.exclusionReason !== "spam_or_unlisted");
+  return { shown, idleSpam: r.unpricedTokens.length - shown.length };
 }
 
 /** Review items, largest USD value first. */

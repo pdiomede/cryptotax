@@ -2,8 +2,8 @@ import { Document, Image, Link, Page, StyleSheet, Text, View, pdf } from "@react
 import { CORE_ASSETS, CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { APP_NAME } from "@/lib/brand";
 import { fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { EXTERNAL_BRIDGE_KEYS, PERIOD_CHANGE_LABEL } from "@/lib/labels";
-import { classificationStatus, coverageStatus, dataNotes, openQuestions, quantityStatus, statusLine } from "@/lib/status";
+import { CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL } from "@/lib/labels";
+import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
 import type { Report } from "@/lib/types";
 import { fileBase, saveBlob } from "./csv";
 
@@ -49,6 +49,7 @@ const s = StyleSheet.create({
   r: { textAlign: "right" },
   total: { fontFamily: "Helvetica-Bold", backgroundColor: C.head },
   warn: { backgroundColor: C.warnBg, color: C.warnText, padding: 6, borderRadius: 3, marginTop: 8, fontSize: 7.5 },
+  iconLetter: { width: 8, height: 8, marginRight: 3, borderRadius: 4, backgroundColor: C.head, borderWidth: 0.5, borderColor: C.line, alignItems: "center", justifyContent: "center" },
   footer: { position: "absolute", bottom: 18, left: 32, right: 32, flexDirection: "row", justifyContent: "space-between", fontSize: 7, color: C.ink2 },
   link: { color: C.accent, textDecoration: "none" },
 });
@@ -83,8 +84,15 @@ function Table({ cols, rows, totalLast }: { cols: Col[]; rows: Cell[][]; totalLa
             if (c.icon !== undefined) {
               return (
                 <View key={j} style={[...style, { flexDirection: "row", alignItems: "center" }]}>
-                  {/* eslint-disable-next-line jsx-a11y/alt-text -- react-pdf Image has no alt; the symbol follows */}
-                  {c.icon ? <Image src={c.icon} style={{ width: 8, height: 8, marginRight: 3 }} /> : <View style={{ width: 11 }} />}
+                  {c.icon ? (
+                    // eslint-disable-next-line jsx-a11y/alt-text -- react-pdf Image has no alt; the symbol follows
+                    <Image src={c.icon} style={{ width: 8, height: 8, marginRight: 3 }} />
+                  ) : (
+                    // No artwork: a neutral circle with the first letter, like the screen.
+                    <View style={s.iconLetter}>
+                      <Text style={{ fontSize: 4.5, fontFamily: "Helvetica-Bold", color: C.ink2 }}>{ascii((c.t.replace(/[^A-Za-z0-9]/g, "")[0] ?? "?").toUpperCase())}</Text>
+                    </View>
+                  )}
                   <Text>{ascii(c.t)}</Text>
                 </View>
               );
@@ -184,8 +192,8 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
   const notes = dataNotes(r);
   const questions = openQuestions(r);
   const kpis: [string, string, string][] = [
-    ["Opening value", fmtUsd(sm.openingUsd), `at ${m.startDate} prices`],
-    ["Closing value", fmtUsd(sm.closingUsd), `change ${fmtUsd(sm.changeUsd, { sign: true })}`],
+    [OPENING_VALUE_LABEL, fmtUsd(sm.openingUsd), `at ${m.startDate} prices`],
+    [CLOSING_VALUE_LABEL, fmtUsd(sm.closingUsd), `change ${fmtUsd(sm.changeUsd, { sign: true })}`],
     ["Net external flows", fmtUsd(sm.netExternalUsd, { sign: true }), `in ${fmtUsd(sm.inflowsUsd)}, out ${fmtUsd(sm.outflowsUsd)}${toNum(sm.scopeSwapsUsd) !== 0 ? `, swaps with other tokens ${fmtUsd(sm.scopeSwapsUsd, { sign: true })}` : ""}`],
     [PERIOD_CHANGE_LABEL, fmtUsd(sm.periodChangeUsd, { sign: true }), `swap results ${fmtUsd(sm.realizedUsd, { sign: true })}, unrealized ${fmtUsd(sm.unrealizedUsd, { sign: true })}`],
     ["Swaps", String(sm.swapCount), `volume ${fmtUsd(sm.swapVolumeUsd)}`],
@@ -200,6 +208,7 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
   ];
   const active = r.balances.filter((b) => b.active);
   const inactive = r.balances.filter((b) => !b.active);
+  const excluded = excludedTokensShown(r);
   const activeKeys = new Set(active.map((b) => b.asset));
   const roll = r.rollforward.filter((x) => !x.core || activeKeys.has(x.asset));
   const ledger = r.ledger.filter((l) => l.inScope);
@@ -357,9 +366,21 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
           </>
         )}
         {r.unpricedTokens.length > 0 && (
-          <Text style={[s.sub, { marginTop: 6 }]}>
-            {ascii(`Unpriced tokens excluded (${r.unpricedTokens.length}): ${r.unpricedTokens.slice(0, 60).map((t) => t.symbol).join(", ")}${r.unpricedTokens.length > 60 ? ", ..." : ""}`)}
-          </Text>
+          <>
+            <Text style={s.h2} minPresenceAhead={60}>{`Excluded tokens (${r.unpricedTokens.length})`}</Text>
+            <Text style={s.sub}>
+              {ascii(
+                `Not counted in totals. Quantities are summed from transfers, not read on-chain; n/a when the full history was not loaded or the transfers are spoofed.${excluded.idleSpam > 0 ? ` ${excluded.idleSpam} spam or unlisted token(s) with no activity in the period are only in unpriced_tokens.csv.` : ""}`,
+              )}
+            </Text>
+            {excluded.shown.length > 0 && (
+              <Table
+                cols={[{ h: "Token", w: 22 }, { h: "Reason", w: 34 }, { h: "Start qty", w: 16, r: true }, { h: "End qty", w: 16, r: true }, { h: "Movements", w: 12, r: true }]}
+                rows={excluded.shown.slice(0, 40).map((t) => [t.symbol, EXCLUSION_LABEL[t.exclusionReason], fmtQty(t.openingQty), fmtQty(t.closingQty), String(t.movements)])}
+              />
+            )}
+            {excluded.shown.length > 40 && <Text style={s.sub}>{`And ${excluded.shown.length - 40} more (see unpriced_tokens.csv).`}</Text>}
+          </>
         )}
 
         <Text style={s.h2} minPresenceAhead={60}>Data coverage checks</Text>

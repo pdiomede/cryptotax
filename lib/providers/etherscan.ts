@@ -107,10 +107,12 @@ export class Etherscan {
     startBlock: number,
     endBlock: number,
     cache: boolean,
+    out: T[] = [],
+    maxRows = Infinity,
   ): Promise<T[]> {
-    const out: T[] = [];
     let from = startBlock;
     for (;;) {
+      if (out.length >= maxRows) throw new EtherscanError(`stopped after ${out.length} rows (limit ${maxRows})`);
       const rows = await this.call<T[]>(
         {
           module: "account",
@@ -148,6 +150,25 @@ export class Etherscan {
 
   tokentx(address: string, startBlock: number, endBlock: number, cache: boolean) {
     return this.list<EsTokenTx>("tokentx", address, startBlock, endBlock, cache);
+  }
+
+  /**
+   * Token transfers from the first block up to `endBlock`, for discovery only. Never
+   * throws: a failure or the row limit returns the rows loaded so far, marked incomplete.
+   */
+  async tokentxHistory(
+    address: string,
+    endBlock: number,
+    cache: boolean,
+    maxRows: number,
+  ): Promise<{ rows: EsTokenTx[]; complete: boolean; error: string | null }> {
+    const rows: EsTokenTx[] = [];
+    try {
+      await this.list<EsTokenTx>("tokentx", address, 0, endBlock, cache, rows, maxRows);
+      return { rows, complete: true, error: null };
+    } catch (err) {
+      return { rows, complete: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   beaconWithdrawals(address: string, startBlock: number, endBlock: number, cache: boolean) {

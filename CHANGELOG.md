@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file. One version per
 - Coin logos in the report tables and the PDF.
 - Core assets tooltip listing each coin with its logo.
 - "Last 7 days" quick range.
+- USDS, USDe, RLUSD and PYUSD as core assets (core 12), verified against on-chain data and issuer sources; USDe in its own "Synthetic dollar" exposure line.
+- Chain id and CAIP-19 asset id per asset, `asset_id` column in the CSV files.
+- Full-history token discovery for all priced tokens: holdings with no activity in the period are listed; a `token_discovery` coverage check flags an incomplete history.
+- `unsupported` exclusion reason and transfer-derived quantities for excluded tokens.
 - CSV (per table or ZIP) and PDF exports.
 - Report ID on screen, every PDF page and every CSV file; JSON snapshot download, also in the ZIP.
 - Effective cutoff, block hashes and a "Partial period" header for periods that end today.
@@ -42,6 +46,8 @@ All notable changes to this project are documented in this file. One version per
 - USD kept at full precision in the snapshot and CSV, rounded only for display; amounts under one cent show as "<$0.01".
 - CSV schema v2: snake_case headers, one grain per file, data notes as structured coverage checks.
 - PDF: inactive assets, exposures, coverage checks and ledger moved to an appendix.
+- Headline values renamed "Value of tracked assets at opening" and "at cutoff"; CSV schema v3.
+- Excluded tokens shown as a table with reason and quantities; tokens without artwork get a letter icon in the PDF too.
 
 ### Fixed
 
@@ -58,3 +64,6 @@ All notable changes to this project are documented in this file. One version per
 - An invalid `ETHERSCAN_RPS` value no longer turns off rate limiting.
 - Docs page balance section lists all 8 core assets and the EUR stablecoins line.
 - A missing price now shows n/a with a coverage note instead of $0.00.
+- An Etherscan failure during token discovery no longer fails the report; a non-core token whose balance cannot be read is excluded as unsupported instead of counted as 0.
+- Zero-value and spoofed spam transfers no longer count as activity or as negative quantities.
+- Other tokens without a price at a boundary show n/a instead of $0.00.

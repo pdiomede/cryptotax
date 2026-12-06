@@ -64,10 +64,23 @@ export const EXTERNAL_CATEGORIES: ReadonlySet<Category> = new Set<Category>(["TR
 /** Value bridge lines that are external flows, shown in the flow color. */
 export const EXTERNAL_BRIDGE_KEYS: ReadonlySet<string> = new Set(["inEoa", "inStakingRewards", "inStakingPrincipal", "inContract", "outEoa", "outContract", "scopeSwaps"]);
 
+/** Why a token is excluded from the totals. */
+export const EXCLUSION_LABEL: Record<"unpriced" | "unsupported" | "spam_or_unlisted" | "out_of_scope" | "none", string> = {
+  none: "Valued",
+  out_of_scope: "Out of scope",
+  unpriced: "Unpriced (no reliable quote)",
+  unsupported: "Unsupported (non-standard or unreadable)",
+  spam_or_unlisted: "Spam or unlisted (no quote)",
+};
+
 /** Source of every USD price in the report. */
 export const PRICE_SOURCE = "DefiLlama";
 
-/** Headline result: closing value minus opening value minus net external flows. */
+/** Headline values: what the tracked assets were worth at both boundaries. */
+export const OPENING_VALUE_LABEL = "Value of tracked assets at opening";
+export const CLOSING_VALUE_LABEL = "Value of tracked assets at cutoff";
+
+/** Headline result: value at cutoff minus value at opening minus net external flows. */
 export const PERIOD_CHANGE_LABEL = "Period value change after external and scope flows";
 
 /** Swap result label by the basis of what was sold. */
