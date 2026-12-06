@@ -103,3 +103,12 @@ All notable changes to this project are documented in this file. One version per
 - Debt tokens of unverified lending markets are excluded as unsupported instead of counted as assets.
 - Internal ETH in a transaction sent by a solver now sorts in its block.
 - Cancelled CoW Swap ETH orders return their ETH instead of showing a contract outflow and an inflow.
+- `asset_id` and `token_address` of Morpho and Uniswap v3 position keys in every CSV use the position id, never a fake ERC-20 id.
+- `balances.csv` and `staking.csv` name no price source for a row with no price.
+- `manifest.json` lists the chain id and the asset id of every asset key.
+- An exposure line with an unpriced holding shows n/a instead of $0.00.
+- Rebasing tokens are matched by contract address only, so a spam token named like an aToken books no yield.
+- Token discovery with no history row loaded is unavailable, not partial.
+- A token whose balance cannot be read no longer shows negative transfer-derived quantities.
+- A lot with no price when it entered has an unknown basis instead of a period or received lot at $0.
+- A swap with no price on either side posts no fake loss; its cost basis carries to what was received.

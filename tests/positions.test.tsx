@@ -231,7 +231,7 @@ describe("Aave V3 supply", () => {
     const usd = r.exposures.find((x) => x.label.includes("USDC"))!;
     expect(usd.closingQty).toBe("1000.5");
     expect(usd.closingUsd).toBe("1000.5");
-    expect(r.exposures.reduce((a, x) => a.add(new D(x.closingUsd)), new D(0)).eq(r.summary.closingUsd)).toBe(true);
+    expect(r.exposures.reduce((a, x) => a.add(new D(x.closingUsd!)), new D(0)).eq(r.summary.closingUsd)).toBe(true);
   });
 });
 
@@ -628,6 +628,25 @@ describe("exports with positions and liabilities", () => {
     expect(t).toContain("Unsupported custody");
     expect(t).toContain("Net value at cutoff");
   }, 60_000);
+
+  it("gives position keys their position asset id in every CSV, never a fake erc20 id or token address", () => {
+    for (const rep of [r, build(morphoFixture())]) {
+      const ids = new Map([...rep.positions, ...rep.liabilities].map((p) => [p.asset, p.assetId]));
+      expect(rep.ledger.some((l) => ids.has(l.asset) && !l.asset.startsWith("0x"))).toBe(true);
+      for (const [name, content] of Object.entries(zipFiles(rep))) {
+        if (!name.endsWith(".csv")) continue;
+        for (const row of parseCsv(content))
+          for (const [col, v] of Object.entries(row)) {
+            if (col.endsWith("asset_id")) expect(v, `${name} ${col}`).not.toMatch(/erc20:(?!0x[0-9a-f]{40}$)/);
+            if (col.endsWith("token_address")) expect(v, `${name} ${col}`).toMatch(/^(0x[0-9a-f]{40})?$/);
+          }
+      }
+      const ledger = csvOf(rep, "ledger");
+      rep.ledger.forEach((l, i) => {
+        if (ids.has(l.asset)) expect(ledger[i].asset_id).toBe(ids.get(l.asset));
+      });
+    }
+  });
 });
 
 // ---------- Math ----------

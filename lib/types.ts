@@ -423,11 +423,12 @@ export interface BalanceRow {
 export interface ExposureRow {
   label: string;
   openingQty: Num;
-  openingUsd: Num;
+  /** Null when a holding in the group has no price (never a silent 0). */
+  openingUsd: Num | null;
   closingQty: Num;
-  closingUsd: Num;
+  closingUsd: Num | null;
   deltaQty: Num;
-  deltaUsd: Num;
+  deltaUsd: Num | null;
 }
 
 export interface RollRow {

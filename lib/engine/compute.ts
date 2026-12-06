@@ -161,7 +161,7 @@ export function methodNotes(scope: Scope, opts: { costMethod?: CostMethod; basis
     opts.basisFrom === "history"
       ? `Cost basis: ${METHOD_TEXT[m]}. Opening lots are replayed from the wallet's first transaction, so each keeps its real acquisition date and cost; tokens received from outside the wallet enter at their value when received. Any opening quantity the history does not explain enters at the start-date price.`
       : `Cost basis: ${METHOD_TEXT[m]}. Opening balances enter as period-basis lots at the start-date price, because the acquisition cost before the start date is not known. Each disposal says whether it used period-basis lots, in-period lots or both.`,
-    "Swap result = USD value of what was received minus the cost basis of what was sold.",
+    "Swap result = USD value of what was received minus the cost basis of what was sold. When neither side has a price, no result is posted and the cost basis carries to what was received. A lot with no price when it entered (or no lots at all) has an unknown cost basis of 0.",
     ...(opts.basisFrom === "history" ? ["With history lots, part of the value at opening is gain accrued before the start: the value bridge backs it out on its own line, so it closes on the net value."] : []),
     `Tax summary: per calendar year (UTC), realized gains and losses on swaps split by kind and holding term (over 365 days is long), income at value when received, costs, outflows whose treatment is unknown, and a cash-out scenario at cutoff prices. No jurisdiction rule is applied.${opts.fx ? " EUR amounts use the ECB daily reference rate of each event's day (the previous fixing on days without one); each lot keeps its EUR cost from its acquisition day." : ""}`,
     "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
@@ -200,7 +200,8 @@ function sliceSource(results: ConsumeResult[], startTs: number): "period" | "his
 }
 
 function basisSource(results: ConsumeResult[], startTs: number): BasisSource | null {
-  if (results.some((r) => r.shortfall.gt(0))) return "shortfall";
+  // A lot with no known cost (no lots, or no price when it entered) counts as a shortfall.
+  if (results.some((r) => r.shortfall.gt(0) || r.slices.some((x) => x.source === "unknown"))) return "shortfall";
   return sliceSource(results, startTs);
 }
 
@@ -268,8 +269,8 @@ export function computeReport(input: ComputeInput): Report {
     }
     if (q0.gt(have)) {
       const p0 = need(k, startTs)?.price ?? null;
-      book.add(k, q0.sub(have), p0 ?? ZERO, startTs, "period");
-      if (!p0) priceNotes.push(`No start-date price for ${info(k).symbol}: its opening value shows n/a and counts as 0 in totals.`);
+      book.add(k, q0.sub(have), p0 ?? ZERO, startTs, p0 ? "period" : "unknown");
+      if (!p0) priceNotes.push(`No start-date price for ${info(k).symbol}: its opening value shows n/a and counts as 0 in totals, and its opening lots have an unknown cost basis (0).`);
     }
     openingBasis = openingBasis.add(book.position(k).basis);
     const q1 = qty(k, input.closing[k] ?? BigInt(0));
@@ -827,6 +828,8 @@ export function computeReport(input: ComputeInput): Report {
         const sumIn = inV.every((v) => v) ? sum(inV as Dec[]) : null;
         const sumOut = outV.every((v) => v) ? sum(outV as Dec[]) : null;
 
+        // Neither side fully priced: no swap result is posted and the sold basis carries to the bought legs.
+        const unpricedSwap = !sumIn && !sumOut;
         let proceeds: Dec;
         if (sumIn) proceeds = sumIn;
         else if (sumOut) {
@@ -869,7 +872,7 @@ export function computeReport(input: ComputeInput): Report {
             );
             legBasis.set(l.asset, basisSource([c], startTs));
             basisScope = basisScope.add(c.basis);
-            proceedsScopeOut = proceedsScopeOut.add(proceeds.mul(share));
+            proceedsScopeOut = proceedsScopeOut.add(unpricedSwap ? c.basis : proceeds.mul(share));
             if (c.shortfall.gt(0)) extra.push(FLAG.shortfall);
             if (!fromOrder) rollOf(l.asset).swapOut += l.delta;
           }
@@ -881,7 +884,7 @@ export function computeReport(input: ComputeInput): Report {
         const bought: SwapLeg[] = [];
         ins.forEach((l, i) => {
           const share = sumIn && sumIn.gt(0) ? inV[i]!.div(sumIn) : new D(1).div(ins.length);
-          const legCost = proceeds.mul(share);
+          const legCost = (unpricedSwap ? basisScope : proceeds).mul(share);
           if (inScope(l.asset)) {
             book.add(l.asset, inQ[i], legCost.div(inQ[i]), g.ts);
             rollOf(l.asset).swapIn += l.delta;
@@ -890,7 +893,7 @@ export function computeReport(input: ComputeInput): Report {
           bought.push({ asset: l.asset, symbol: info(l.asset).symbol, qty: str(inQ[i]), usd: inV[i] ? str(inV[i]!) : null });
         });
 
-        const realizedTx = anyScopeOut ? proceedsScopeOut.sub(basisScope) : null;
+        const realizedTx = anyScopeOut && !unpricedSwap ? proceedsScopeOut.sub(basisScope) : null;
         if (realizedTx) realized = realized.add(realizedTx);
         scopeSwaps = scopeSwaps.add(scopeInValue.sub(proceedsScopeOut));
         // A swap with no leg in scope is listed for completeness but stays out of every total.
@@ -1053,7 +1056,7 @@ export function computeReport(input: ComputeInput): Report {
           if (!inScope(l.asset)) continue;
           const v = p ? q.mul(p) : ZERO;
           const legFlags = [...g.flags, ...flagsHere];
-          book.add(l.asset, q, p ?? ZERO, g.ts, g.category === "TRANSFER_IN" ? "received" : "income");
+          book.add(l.asset, q, p ?? ZERO, g.ts, !p ? "unknown" : g.category === "TRANSFER_IN" ? "received" : "income");
           if (evidence === "likely_staking_rewards") addIncome(g, "staking_rewards", l.asset, q, p ? v : null, id);
           else if (evidence === "unresolved") addIncome(g, "unresolved_inflow", l.asset, q, p ? v : null, id);
           if (g.category === "TRANSFER_IN") {
@@ -1792,6 +1795,10 @@ export function computeReport(input: ComputeInput): Report {
     let ou = s("openingUsd");
     let cq = s("closingQty");
     let cu = s("closingUsd");
+    // A held quantity without a price makes the group's value n/a at that boundary.
+    const unpriced = (qty: string | null, usd: string | null) => usd === null && !dec(qty).isZero();
+    let openNa = rows.some((r) => unpriced(r.openingQty, r.openingUsd));
+    let closeNa = rows.some((r) => unpriced(r.closingQty, r.closingUsd));
     for (const p of positions) {
       const sym = coreSymbolOf.get(p.underlying);
       if (!p.inScope || !sym || !grp.symbols.includes(sym)) continue;
@@ -1800,15 +1807,17 @@ export function computeReport(input: ComputeInput): Report {
       cq = cq.add(dec(p.closing.underlyingQty).mul(sign));
       ou = ou.add(dec(p.opening.usd).mul(sign));
       cu = cu.add(dec(p.closing.usd).mul(sign));
+      openNa ||= unpriced(p.opening.underlyingQty, p.opening.usd);
+      closeNa ||= unpriced(p.closing.underlyingQty, p.closing.usd);
     }
     return {
       label: grp.label,
       openingQty: str(oq),
-      openingUsd: str(ou),
+      openingUsd: openNa ? null : str(ou),
       closingQty: str(cq),
-      closingUsd: str(cu),
+      closingUsd: closeNa ? null : str(cu),
       deltaQty: str(cq.sub(oq)),
-      deltaUsd: str(cu.sub(ou)),
+      deltaUsd: openNa || closeNa ? null : str(cu.sub(ou)),
     };
   });
   const coreOpen = sum(balances.map((b) => dec(b.openingUsd)));

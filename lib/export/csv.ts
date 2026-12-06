@@ -46,8 +46,14 @@ const legsText = (legs: { qty: string; symbol: string }[]) => legs.map((l) => `$
 const iso = (ts: number | null) => (ts === null ? "" : fmtDateIso(ts));
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 const neg = (v: string | null) => (v === null ? null : v === "0" ? "0" : v.startsWith("-") ? v.slice(1) : `-${v}`);
-const tokenAddress = (asset: string) => (asset === "ETH" ? "" : asset);
-const assetId = (asset: string) => assetIdOf(asset);
+/** Token contract address; empty for native ETH and for position keys (morpho:..., univ3:...). */
+const tokenAddress = (asset: string) => (/^0x[0-9a-f]{40}$/.test(asset) ? asset : "");
+
+/** CAIP-19 id by asset key: positions and liabilities carry their own (vault, market or NFT), every other key is a token. */
+export function assetIdsOf(r: Report): (asset: string) => string {
+  const ids = new Map<string, string>([...r.positions, ...r.liabilities, ...r.lots].map((x) => [x.asset, x.assetId]));
+  return (asset) => ids.get(asset) ?? assetIdOf(asset);
+}
 /** a - b at full precision. */
 const minus = (a: string, b: string) => new D(a).sub(new D(b)).toFixed();
 
@@ -61,6 +67,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
   const m = r.meta;
   const id = m.reportId;
   const withId = (rows: Cell[][]) => rows.map((row) => [id, ...row]);
+  const assetId = assetIdsOf(r);
   const tax = r.tax;
   const fx = m.fx !== null;
   const realizedNet = sumMoney(tax.years.map((y) => y.realized.net));
@@ -189,7 +196,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           b.closingUsd,
           b.deltaQty,
           b.deltaUsd,
-          PRICE_SOURCE,
+          b.openingPrice || b.closingPrice ? PRICE_SOURCE : "",
           movementTypes(b.asset),
           b.closingPrice ? "market_quote" : "",
           "",
@@ -211,7 +218,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           x.closing.usd,
           minus(x.closing.qty, x.opening.qty),
           x.valueChangeUsd,
-          x.closing.valuationMethod === "conversion_estimate" ? ESTIMATE_LABEL : PRICE_SOURCE,
+          x.closing.valuationMethod === "conversion_estimate" ? ESTIMATE_LABEL : x.closing.valuationMethod ? PRICE_SOURCE : "",
           x.movementTypes.join(" | "),
           x.closing.valuationMethod,
           x.closing.conversionRate,
@@ -679,6 +686,14 @@ export function figureSources(r: Report) {
   ];
 }
 
+/** Every asset key in the files with its symbol and CAIP-19 id, once each. */
+function manifestAssets(r: Report): { key: string; symbol: string; assetId: string }[] {
+  const id = assetIdsOf(r);
+  const seen = new Map<string, string>();
+  for (const x of [...r.balances, ...r.otherTokens, ...r.unpricedTokens, ...r.staking, ...r.positions, ...r.liabilities, ...r.ledger]) if (!seen.has(x.asset)) seen.set(x.asset, x.symbol);
+  return [...seen].map(([key, symbol]) => ({ key, symbol, assetId: id(key) }));
+}
+
 /** Every file of the CSV bundle, by file name. */
 export function zipFiles(r: Report): Record<string, string> {
   const base = fileBase(r);
@@ -706,7 +721,7 @@ export function zipFiles(r: Report): Record<string, string> {
     generatedAt: m.generatedAt,
     currency: m.currency,
     signConvention: "Signed columns (qty_signed, usd_signed): positive means into the wallet.",
-    inputs: { wallet: m.wallet, ensName: m.ensName, chain: m.chain, startDate: m.startDate, endDate: m.endDate, scope: m.scope, costMethod: m.costMethod },
+    inputs: { wallet: m.wallet, ensName: m.ensName, chain: m.chain, chainId: CHAIN_ID, startDate: m.startDate, endDate: m.endDate, scope: m.scope, costMethod: m.costMethod },
     costBasis: { method: m.costMethod, from: m.basisFrom },
     fx: m.fx,
     period: {
@@ -717,6 +732,7 @@ export function zipFiles(r: Report): Record<string, string> {
       note: m.partial ? `Partial period, data to ${fmtDateIso(m.endTs)}` : null,
     },
     blocks: { start: { number: m.startBlock, hash: m.startBlockHash }, end: { number: m.endBlock, hash: m.endBlockHash } },
+    assets: manifestAssets(r),
     statuses: { quantities: quantityStatus(r), classification: classificationStatus(r), dataCoverage: cov.level },
     files: listed,
     figureSources: figureSources(r).map((f) => ({ ...f, file: f.file ? `${base}_${f.file}` : "" })),

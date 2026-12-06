@@ -193,5 +193,5 @@ export const BASIS_SOURCE_LABEL: Record<LotSource, string> = {
   received: "Received from outside, value at receipt",
   income: "Income, value when received",
   period: "Start-date price, no history",
-  unknown: "No lots found, zero cost",
+  unknown: "No lots or no price found, zero cost",
 };

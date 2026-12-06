@@ -99,6 +99,19 @@ export function discoveryCoverage(
       messages: [],
     };
   }
+  if (history.rows === 0) {
+    // Nothing was loaded: holdings from before the period are not known at all.
+    return {
+      key: "token_discovery",
+      label: "Token discovery before the start date",
+      status: "unavailable",
+      detail: `Could not be loaded: ${history.error}`,
+      count: candidates,
+      messages: [
+        `Token discovery before the start date could not be loaded (${history.error}). Tokens held before the period with no activity in it are missing from the other tokens list.`,
+      ],
+    };
+  }
   return {
     key: "token_discovery",
     label: "Token discovery before the start date",
@@ -113,6 +126,25 @@ export function discoveryCoverage(
 
 export type ExcludedToken = TokenMeta & { exclusionReason: ExclusionReason; openingQty?: bigint; closingQty?: bigint };
 
+/** A valued token whose balance could not be read: excluded as unsupported, with its transfer-derived quantities. */
+export function unreadableToken(a: AssetInfo, d: DiscoveredToken | undefined, withQuantities: boolean): ExcludedToken {
+  return {
+    symbol: a.symbol,
+    name: a.name,
+    decimals: a.decimals,
+    exclusionReason: "unsupported",
+    ...(d ? trustedQuantities(d, withQuantities) : {}),
+  };
+}
+
+/**
+ * Transfer-derived quantities, only when the whole history was loaded. A negative balance means
+ * spoofed Transfer events (address poisoning) or flows without events: not trusted, shown as n/a.
+ */
+function trustedQuantities(d: DiscoveredToken, withQuantities: boolean): { openingQty?: bigint; closingQty?: bigint } {
+  return withQuantities && d.openingQty >= BigInt(0) && d.closingQty >= BigInt(0) ? { openingQty: d.openingQty, closingQty: d.closingQty } : {};
+}
+
 /**
  * Split discovered candidates into valued assets (a reliable quote exists) and
  * excluded tokens: unsupported (non-standard), unpriced (only weak quotes) or
@@ -122,17 +154,14 @@ export function splitByPrice(
   candidates: string[],
   discovered: Map<string, DiscoveredToken>,
   confidencesOf: (key: string) => number[],
-  opts: { minConfidence: number; isRebasing: (key: string, symbol: string) => boolean; withQuantities: boolean },
+  opts: { minConfidence: number; isRebasing: (key: string) => boolean; withQuantities: boolean },
 ): { assets: AssetInfo[]; excluded: Map<string, ExcludedToken> } {
   const assets: AssetInfo[] = [];
   const excluded = new Map<string, ExcludedToken>();
   for (const k of candidates) {
     const d = discovered.get(k)!;
     const conf = confidencesOf(k);
-    // A negative transfer-derived balance means spoofed Transfer events (address poisoning):
-    // those quantities are not trusted and show as n/a.
-    const trusted = opts.withQuantities && d.openingQty >= BigInt(0) && d.closingQty >= BigInt(0);
-    const qty = trusted ? { openingQty: d.openingQty, closingQty: d.closingQty } : {};
+    const qty = trustedQuantities(d, opts.withQuantities);
     if (d.nonStandard) excluded.set(k, { ...d.meta, ...qty, exclusionReason: "unsupported" });
     else if (conf.some((c) => c >= opts.minConfidence)) {
       assets.push(
@@ -144,7 +173,7 @@ export function splitByPrice(
           address: k,
           core: false,
           priceId: tokenPriceId(k),
-          rebasing: opts.isRebasing(k, d.meta.symbol),
+          rebasing: opts.isRebasing(k),
         }),
       );
     } else excluded.set(k, { ...d.meta, ...qty, exclusionReason: conf.length > 0 ? "unpriced" : "spam_or_unlisted" });

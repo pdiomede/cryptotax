@@ -187,18 +187,31 @@ export const STABLE_SYMBOLS = new Set(["USDC", "USDT", "DAI", "EURC", "USDS", "R
  */
 export const RECEIPT_TOKEN_PATTERN = /^(a[A-Z]|c[A-Z]{3,}|UNI-V2|SLP|BPT|sDAI|sUSDS|stETH|wstETH|rETH|cbETH|.*-f$|.*LP$|.*-LP.*|y[A-Z])/;
 
-/** Tokens whose balance changes without Transfer events. */
+/**
+ * Tokens whose balance changes without Transfer events, by contract address only: a symbol can be
+ * copied by any spam token. Aave V3 aTokens are verified on-chain through the Pool (lib/providers/positions.ts).
+ */
 const REBASING_ADDRESSES = new Set([
   "0xae7ab96520de3a18e5e111b5eaab095312d7fe84", // stETH (Lido)
   "0x35fa164735182de50811e8e2e824cfb9b6118ac2", // eETH (ether.fi)
   "0xd46ba6d942050d489dbd938a2c909a5d5039a161", // AMPL
   "0x2a8e1e676ec238d8a992307b495b45b3feaa5e86", // OUSD
+  // Aave v2 aTokens: getReserveData(asset).aTokenAddress of the v2 LendingPool 0x7d2768de32b0b80b7a3454c06bdac94a69ddc7a9.
+  "0xbcca60bb61934080951369a648fb03df4f96263c", // aUSDC
+  "0x3ed3b47dd13ec9a98b44e6204a523e766b225811", // aUSDT
+  "0x028171bca77440897b824ca71d1c56cac55b68a3", // aDAI
+  "0x030ba81f1c18d280636f32af80b9aad02cf0854e", // aWETH
+  "0x9ff58f4ffb29fa2266ab25e75e2a8b3503311656", // aWBTC
+  "0xce1871f791548600cb59efbeffc9c38719142079", // aLUSD
+  "0xd4937682df3c8aef4fe912a96a74121c0829e664", // aFRAX
+  "0xd37ee7e4f452c6638c96536e68090de8cbcdb583", // aGUSD
+  "0x6c5024cd4f8a59110119c56f8933403a539555eb", // aSUSD
+  "0x101cc05f4a51c0319f570d5e146a8c625198e636", // aTUSD
+  "0x2e8f4bdbe3d47d7d7de490437aea9915d930f1a3", // aUSDP
 ]);
-// Aave v3 Ethereum aTokens (aEthUSDC, aEthLidoWETH...) and Aave v2 aTokens.
-const REBASING_SYMBOL = /^(aEth[A-Za-z]+|a(USDC|USDT|DAI|WETH|WBTC|LUSD|FRAX|GUSD|SUSD|TUSD|USDP))$/;
 
-export function isRebasing(address: string, symbol: string): boolean {
-  return REBASING_ADDRESSES.has(address.toLowerCase()) || REBASING_SYMBOL.test(symbol);
+export function isRebasing(address: string): boolean {
+  return REBASING_ADDRESSES.has(address.toLowerCase());
 }
 
 export function tokenPriceId(address: string): string {

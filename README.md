@@ -67,7 +67,7 @@ CSV bundle (schema v7), one grain per file. USD is kept at full precision; signe
 | `lots.csv`, `fx_rates.csv` | open lot at opening and at cutoff (cost, acquired date, holding period, value, unrealized gain), day of the period (ECB rate and fixing day) |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
 | `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
-| `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
+| `manifest.json`, `report.json` | file list with roles and row counts, figure sources, coverage checks, chain id and the asset id of every asset key; the snapshot |
 
 Changed in schema v7: `lots` and `fxRates` in the JSON, `lots.csv` and `fx_rates.csv`.
 

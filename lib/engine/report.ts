@@ -16,7 +16,7 @@ import type { Lot } from "./lots";
 import { groupAndClassify } from "./classify";
 import { applyIntents, intentCandidates, readReceipts } from "./intents";
 import { computeReport, type PriceBook, type PriceQuote } from "./compute";
-import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, type ExcludedToken } from "./discovery";
+import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, unreadableToken, type ExcludedToken } from "./discovery";
 import { normalize } from "./normalize";
 import { isDebtLike, splitRegistry } from "./positions";
 import { findPositions } from "./positionsReport";
@@ -154,7 +154,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
   // ---------- DeFi positions (Aave V3, ERC-4626 vaults, Morpho Blue, Uniswap v3) ----------
   const coreMap = new Map(CORE_ASSETS.map((a) => [a.key, a]));
   const preCandidates = [...discovered.entries()]
-    .filter(([k, d]) => !coreMap.has(k) && !STAKING_BY_KEY.has(k) && isCandidate(d, isRebasing(k, d.meta.symbol)))
+    .filter(([k, d]) => !coreMap.has(k) && !STAKING_BY_KEY.has(k) && isCandidate(d, isRebasing(k)))
     .map(([k]) => k);
   const found = await findPositions({
     es,
@@ -263,13 +263,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
     universe.delete(k);
     delete opening[k];
     delete closing[k];
-    unpriced.set(k, {
-      symbol: a.symbol,
-      name: a.name,
-      decimals: a.decimals,
-      exclusionReason: "unsupported",
-      ...(history?.complete && d ? { openingQty: d.openingQty, closingQty: d.closingQty } : {}),
-    });
+    unpriced.set(k, unreadableToken(a, d, !!history?.complete));
   }
   // ---------- Conversion rates of the staking and savings tokens held or moved ----------
   const movedAssets = new Set(n.movements.map((m) => m.asset));

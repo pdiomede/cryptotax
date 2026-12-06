@@ -80,7 +80,7 @@ export const DOCS: DocSection[] = [
           "positions.csv has one row per DeFi position per block (opening, closing); liabilities.csv one row per debt with borrowed, repaid, interest and price effect.",
           "tax_summary.csv has one row per figure and year in USD and EUR; disposals.csv one row per lot slice disposed (acquired date, holding period, proceeds, cost, gain); income.csv one row per income event.",
           "lots.csv has one row per open lot at opening and at cutoff (cost, acquired date, holding period, value, unrealized gain); fx_rates.csv one row per day with the ECB rate and the fixing day used. Schema v7.",
-          "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
+          "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), eip155:1/slip44:60 for ETH, or the position id for a Morpho market (eip155:1/morpho:...) or a Uniswap v3 NFT (eip155:1/erc721:...). manifest.json lists the chain id and every asset key with its asset_id.",
           "Export PDF: page one with statuses, the tax summary on page two, open questions and the main tables, then an appendix with inactive assets, exposures, disposals, income, coverage checks and the ledger.",
         ],
       },
@@ -157,7 +157,7 @@ export const DOCS: DocSection[] = [
     group: "Report sections",
     title: "Swaps",
     blocks: [
-      { p: "Every trade with venue, sold and bought legs, USD value, effective price, cost basis and swap result. The result says which lots it used: historical cost (lots from before the start), period basis (the start-date price), in-period lots, or a mix." },
+      { p: "Every trade with venue, sold and bought legs, USD value, effective price, cost basis and swap result. The result says which lots it used: historical cost (lots from before the start), period basis (the start-date price), in-period lots, or a mix. With no price on either side, no result is posted and the cost basis carries to what was received." },
       { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch Fusion. No gas is charged when a solver sent the transaction." },
     ],
   },

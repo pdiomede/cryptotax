@@ -6,7 +6,7 @@ import { CORE_ASSETS, ETH_KEY, WETH_ADDRESS, isRebasing } from "@/lib/config/tok
 import { D, type Dec } from "@/lib/decimal";
 import { groupAndClassify } from "@/lib/engine/classify";
 import { computeReport, type PriceBook } from "@/lib/engine/compute";
-import { discoverTokens, discoveryCoverage, isCandidate, splitByPrice } from "@/lib/engine/discovery";
+import { discoverTokens, discoveryCoverage, isCandidate, splitByPrice, unreadableToken } from "@/lib/engine/discovery";
 import { normalize } from "@/lib/engine/normalize";
 import { fileBase, zipFiles } from "@/lib/export/csv";
 import { ReportPdf } from "@/lib/export/pdf";
@@ -14,6 +14,7 @@ import { Etherscan, EtherscanError } from "@/lib/providers/etherscan";
 import { coverageStatus, dataNotes, statusLine } from "@/lib/status";
 import type { AssetInfo, CoverageCheck, CounterpartyType, EsTokenTx, RawWalletData, Report, Scope } from "@/lib/types";
 import { END_TS, EOA, GAS_TXS, PEPE, POOL, SPAM, START_TS, USDC, W, coreAssets, prices, sampleWallet } from "./fixtures";
+import { sumMoney } from "@/lib/taxRows";
 import { parseCsv } from "./helpers/csv";
 import { pdfText } from "./helpers/pdfText";
 
@@ -74,7 +75,7 @@ function build(o: Build = {}): Report {
   const complete = o.historyComplete ?? true;
   const discovered = discoverTokens(W, history ?? [], raw.tokenTransfers);
   const core = coreAssets();
-  const candidates = [...discovered.entries()].filter(([k, d]) => !core.has(k) && isCandidate(d, isRebasing(k, d.meta.symbol))).map(([k]) => k);
+  const candidates = [...discovered.entries()].filter(([k, d]) => !core.has(k) && isCandidate(d, isRebasing(k))).map(([k]) => k);
   const split = splitByPrice(candidates, discovered, confidences, { minConfidence: 0.9, isRebasing, withQuantities: !!history && complete });
   const assets = new Map<string, AssetInfo>(core);
   for (const a of split.assets) assets.set(a.key, a);
@@ -148,6 +149,31 @@ describe("token discovery over the full history", () => {
     expect(r.unpricedTokens.find((t) => t.asset === FAKE)).toMatchObject({ exclusionReason: "spam_or_unlisted", openingQty: null, closingQty: null });
   });
 
+  it("never flags a token as rebasing by its symbol alone (a spam aEthUSDC books no yield)", () => {
+    const SPOOF = "0x5555555555555555555555555555555555555555";
+    const d = discoverTokens(W, [tok(90, "0xh8", SPOOF, POOL, W, BigInt(100) * BigInt(1_000_000), "aEthUSDC", "6")], []);
+    const split = splitByPrice([SPOOF], d, () => [0.99], { minConfidence: 0.9, isRebasing, withQuantities: true });
+    expect(split.assets[0].rebasing).toBe(false);
+    expect(isRebasing(SPOOF)).toBe(false);
+    // Verified contracts stay flagged: stETH and the Aave v2 aUSDC (aToken of the v2 LendingPool reserve).
+    expect(isRebasing("0xae7ab96520de3a18e5e111b5eaab095312d7fe84")).toBe(true);
+    expect(isRebasing("0xbcca60bb61934080951369a648fb03df4f96263c")).toBe(true);
+  });
+
+  it("does not trust a negative transfer-derived quantity for a token whose balance cannot be read", () => {
+    // A priced token sent away beyond what the transfers show (a mint without Transfer, a rebase): negative.
+    const d = discoverTokens(W, [tok(90, "0xh9", UNI, W, EOA, BigInt(3) * E18, "UNI", "18")], []).get(UNI)!;
+    expect(d.closingQty < BigInt(0)).toBe(true);
+    const a = { key: UNI, symbol: "UNI", name: "UNI", decimals: 18 } as AssetInfo;
+    const x = unreadableToken(a, d, true);
+    expect(x.exclusionReason).toBe("unsupported");
+    expect(x.openingQty).toBeUndefined();
+    expect(x.closingQty).toBeUndefined();
+    // A non-negative history is still shown.
+    const ok = discoverTokens(W, [tok(90, "0xh9", UNI, POOL, W, BigInt(3) * E18, "UNI", "18")], []).get(UNI)!;
+    expect(unreadableToken(a, ok, true)).toMatchObject({ openingQty: BigInt(3) * E18, closingQty: BigInt(3) * E18 });
+  });
+
   it("shows n/a quantities for excluded tokens when the history was not loaded", () => {
     const r = build({ scope: "core", history: null });
     expect(r.unpricedTokens.find((t) => t.asset === SPAM)).toMatchObject({ openingQty: null, closingQty: null });
@@ -166,6 +192,18 @@ describe("token discovery over the full history", () => {
     const sum = Object.fromEntries(csv("summary").map((x) => [x.field, x.value]));
     expect(sum.chain_id).toBe("1");
     expect(sum.schema_version).toBe("7");
+  });
+
+  it("lists the chain id and every asset id in manifest.json", () => {
+    const r = build();
+    const { manifest } = bundle(r);
+    expect(manifest.inputs.chainId).toBe(1);
+    const ids = new Map((manifest.assets as { key: string; symbol: string; assetId: string }[]).map((a) => [a.key, a.assetId]));
+    expect(ids.get(ETH_KEY)).toBe("eip155:1/slip44:60");
+    expect(ids.get(PYUSD)).toBe(`eip155:1/erc20:${PYUSD}`);
+    expect(ids.get(PEPE)).toBe(`eip155:1/erc20:${PEPE}`);
+    // Excluded tokens are listed too, so every asset key in the files resolves.
+    for (const t of r.unpricedTokens) expect(ids.get(t.asset), t.symbol).toBe(`eip155:1/erc20:${t.asset}`);
   });
 });
 
@@ -192,6 +230,69 @@ describe("valuation edge cases", () => {
     expect(dataNotes(r).some((m) => m.includes("PYUSD"))).toBe(true);
     expect(bundle(r).csv("balances").find((x) => x.asset === "PYUSD")!.closing_usd).toBe("");
   });
+
+  it("names no price source in balances.csv for a row with no price", () => {
+    const held = BigInt(100) * BigInt(1_000_000);
+    const r = build({ scope: "core", raw: emptyWallet(), history: [], opening: { [PYUSD]: held, [USDC]: held }, closing: { [PYUSD]: held, [USDC]: held } });
+    const rows = bundle(r).csv("balances");
+    expect(rows.find((x) => x.asset === "PYUSD")!.price_source).toBe("");
+    expect(rows.find((x) => x.asset === "USDC")!.price_source).toBe("DefiLlama");
+  });
+
+  it("shows an exposure line with an unpriced holding as n/a, never $0.00", () => {
+    const USDE = CORE_ASSETS.find((a) => a.symbol === "USDe")!.key;
+    const EURC = CORE_ASSETS.find((a) => a.symbol === "EURC")!.key;
+    // USDe has no quote at all; EURC only at the cutoff.
+    const eurcLate = book((a, t) => (a === EURC && t >= END_TS ? new D("1.08") : null));
+    const r = build({ scope: "core", raw: emptyWallet(), history: [], opening: { [USDE]: BigInt(100) * E18, [EURC]: BigInt(1000) * BigInt(1_000_000) }, closing: { [USDE]: BigInt(100) * E18, [EURC]: BigInt(1000) * BigInt(1_000_000) }, prices: eurcLate });
+    const usde = r.exposures.find((e) => e.label.includes("USDe"))!;
+    expect(usde).toMatchObject({ openingQty: "100", openingUsd: null, closingUsd: null, deltaUsd: null });
+    const eur = r.exposures.find((e) => e.label.includes("EURC"))!;
+    expect(eur).toMatchObject({ openingUsd: null, closingUsd: "1080", deltaUsd: null });
+    const csvRow = bundle(r).csv("exposures").find((x) => x.exposure.includes("USDe"))!;
+    expect(csvRow.closing_usd).toBe("");
+    // A group with nothing held stays at 0.
+    expect(r.exposures.find((e) => e.label.startsWith("ETH exposure"))).toMatchObject({ openingUsd: "0", closingUsd: "0" });
+  });
+});
+
+describe("lots and swaps without a price", () => {
+  /** The default fixture prices, with some quotes removed. */
+  const without = (skip: (asset: string, t: number) => boolean): PriceBook => {
+    const at = (asset: string, t: number) => (skip(asset, t) ? null : uniPrices.at(asset, t));
+    return { at, quote: (asset, t) => (at(asset, t) ? { price: at(asset, t)!, ts: t - 60, confidence: 0.99 } : null) };
+  };
+  const bridgeOk = (r: Report) => !r.coverage.find((c) => c.key === "reconciliation")!.messages.some((m) => m.startsWith("Value bridge does not close"));
+
+  it("gives an opening lot with no start-date price an unknown basis, never a period-basis lot at $0", () => {
+    const r = build({ prices: without((a, t) => a === UNI && t <= START_TS) });
+    expect(r.lots.find((l) => l.asset === UNI && l.boundary === "opening")!.source).toBe("unknown");
+    const sold = r.disposals.filter((d) => d.asset === UNI);
+    expect(sold.length).toBeGreaterThan(0);
+    expect(sold.every((d) => d.basisSource === "unknown" && d.term === "unknown")).toBe(true);
+    expect(r.swaps.find((s) => s.hash === "0xsellall")!.basisSource).toBe("shortfall");
+  });
+
+  it("gives a token received with no price an unknown basis, never a received lot at $0", () => {
+    const r = build({ prices: without((a, t) => a === USDC && t === Number(ts(101))) });
+    const lots = r.lots.filter((l) => l.asset === USDC && l.boundary === "closing");
+    expect(lots.some((l) => l.source === "received" && new D(l.unitCostUsd).isZero())).toBe(false);
+    expect(lots.some((l) => l.source === "unknown")).toBe(true);
+  });
+
+  it("books no swap result when neither side has a price: the headline matches the disposals and the bridge closes", () => {
+    // UNI is priced at the start (basis 50); at the swap neither UNI nor USDC has a quote.
+    const r = build({ prices: without((a, t) => (a === UNI && t > START_TS) || (a === USDC && t === Number(ts(110)))) });
+    const swap = r.swaps.find((s) => s.hash === "0xsellall")!;
+    expect(swap.realizedUsd).toBeNull();
+    expect(r.disposals.filter((d) => d.asset === UNI).every((d) => d.gainUsd === null)).toBe(true);
+    const fromDisposals = sumMoney(r.tax.years.map((y) => y.realized.net)).usd!;
+    expect(new D(r.summary.realizedUsd).toString()).toBe(new D(fromDisposals).toString());
+    expect(bridgeOk(r)).toBe(true);
+    // The sold basis moves to the USDC bought, so no fake loss appears anywhere.
+    const bought = r.lots.filter((l) => l.asset === USDC && l.boundary === "closing" && l.acquiredTs === Number(ts(110)));
+    expect(bought.reduce((a, l) => a.add(l.costUsd), new D(0)).toString()).toBe("50");
+  });
 });
 
 describe("incomplete discovery", () => {
@@ -217,6 +318,13 @@ describe("incomplete discovery", () => {
     const res = await failingClient(new Error("not reached")).tokentxHistory(W, 5_000_000, false, 5_000);
     expect(res.complete).toBe(false);
     expect(res.error).toContain("stopped after 9999 rows (limit 5000)");
+  });
+
+  it("marks token discovery unavailable, not partial, when no history row could be loaded", () => {
+    const failed = discoveryCoverage({ rows: 0, complete: false, error: "Etherscan tokentx: rate limit" }, 0);
+    expect(failed.status).toBe("unavailable");
+    expect(failed.messages[0]).toContain("could not be loaded");
+    expect(discoveryCoverage({ rows: 10, complete: false, error: "rate limit" }, 1).status).toBe("partial");
   });
 
   it("still builds the report, with a partial token_discovery check in the screen, PDF and CSV", async () => {
