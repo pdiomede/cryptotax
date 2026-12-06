@@ -6,6 +6,7 @@ import { renderToBuffer } from "@react-pdf/renderer";
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { D } from "@/lib/decimal";
+import { aiGuide } from "@/lib/export/ai";
 import { fileBase, zipFiles } from "@/lib/export/csv";
 import { ReportPdf } from "@/lib/export/pdf";
 import { fmtUsd } from "@/lib/format";
@@ -22,7 +23,8 @@ const report: Report | null = existsSync(JSON_PATH) ? JSON.parse(readFileSync(JS
 const ready = !!report && report.meta?.schemaVersion >= 2;
 const files = existsSync(DIR) ? readdirSync(DIR) : [];
 const savedPdf = files.find((f) => f.endsWith(".pdf"));
-const savedZip = files.find((f) => f.endsWith(".zip"));
+const savedZip = files.find((f) => f.endsWith("_csv.zip"));
+const savedAi = files.find((f) => f.endsWith("_ai.zip"));
 
 describe.runIf(ready)("consultant example snapshot", () => {
   const r = report!;
@@ -103,5 +105,21 @@ describe.runIf(!!savedPdf && !!savedZip)("consultant's saved PDF and ZIP", () =>
     expect(csv.reportId).toBe(report!.meta.reportId);
     expect(savedPdf).toBe(`${fileBase(report!)}.pdf`);
     expect(savedZip).toBe(`${fileBase(report!)}_csv.zip`);
+  });
+});
+
+describe.runIf(ready && !!savedAi)("consultant's saved AI ZIP", () => {
+  it("holds report.json unchanged and the guide the app generates for it", async () => {
+    const r = report!;
+    const zip = await JSZip.loadAsync(readFileSync(join(DIR, savedAi!)));
+    const names = Object.keys(zip.files).sort();
+    expect(savedAi).toBe(`${fileBase(r)}_ai.zip`);
+    expect(names).toEqual([`${fileBase(r)}_AI_GUIDE.md`, `${fileBase(r)}_report.json`]);
+    const json = JSON.parse(await zip.file(`${fileBase(r)}_report.json`)!.async("string"));
+    expect(json).toEqual(r);
+    expect(verifyReportId(json)).toBe(true);
+    const guide = await zip.file(`${fileBase(r)}_AI_GUIDE.md`)!.async("string");
+    expect(guide).toBe(aiGuide(r));
+    expect(guide).not.toContain("\u2014");
   });
 });
