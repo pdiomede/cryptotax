@@ -123,3 +123,10 @@ All notable changes to this project are documented in this file. One version per
 - No sub-wei lots are left after conversions.
 - The stETH and eETH rate reads "per share" in the PDF; `balances.csv` gives the rate per token.
 - `balances.csv` names both valuation methods when the opening is an estimate and the closing a market quote.
+- A failed position read (Morpho collateral or debt, Uniswap side) shows n/a in positions, liabilities and exposures, never $0.
+- The interest Aave mints on an aToken transfer is booked as interest; the transfer shows its full amount and the balance reconciles.
+- An Aave position whose balance read fails shows "Read failed", no longer "Not held" at $0.
+- An Aave position whose index read fails keeps its value in the positions table and exposures, as in the totals.
+- A Uniswap v3 range rebalance carries the lots with their dates and sources instead of new lots bought that day.
+- Borrowed funds and interest with no price get an unknown basis instead of a known $0 cost.
+- The PDF liabilities table names the price column "Price effect", as on screen.

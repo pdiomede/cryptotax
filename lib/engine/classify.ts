@@ -3,7 +3,7 @@ import { venueName } from "@/lib/config/venues";
 import { FLAG } from "@/lib/labels";
 import { shortAddr } from "@/lib/format";
 import type { Category, CounterpartyType, Leg, Movement, Normalized, PositionLink, TxGroup, TxMeta } from "@/lib/types";
-import { STAKING_BY_KEY, type Registry } from "@/lib/config/staking";
+import { STAKING_BY_KEY, ZERO_ADDRESS, kindOf, type Registry } from "@/lib/config/staking";
 import { type Collects, matchLinks } from "./positions";
 import { matchConversion } from "./staking";
 
@@ -88,16 +88,26 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
     if (meta.from === w && !byHash.has(meta.hash)) byHash.set(meta.hash, []);
   }
 
+  const registry = ctx.registry ?? STAKING_BY_KEY;
   const groups: TxGroup[] = [];
-  for (const [hash, movements] of byHash) {
+  for (const [hash, all] of byHash) {
     const meta = n.txMeta.get(hash) ?? null;
-    const first = movements[0];
+    const first = all[0];
+    // Aave V3 mints the interest accrued since the last action (from 0x0) on every aToken transfer. With no
+    // underlying leg it is not a supply or withdrawal, so the mint is interest, kept apart from the transfer.
+    const interestMints = all.filter((m) => {
+      const s = registry.get(m.asset);
+      if (!s || kindOf(s) !== "aave_supply" || m.counterparty !== ZERO_ADDRESS || m.delta <= BigInt(0)) return false;
+      const underlying = [s.underlying, ...(s.underlying === WETH_ADDRESS ? [ETH_KEY] : [])];
+      return all.some((x) => x.asset === m.asset && x.counterparty !== ZERO_ADDRESS) && !all.some((x) => underlying.includes(x.asset));
+    });
+    const movements = all.filter((m) => !interestMints.includes(m));
+    const interestLegs = netLegs(interestMints);
     const netted = netLegs(movements);
     const liabilityLegs = netted.filter((l) => ctx.liabilities?.has(l.asset));
     const allLegs = netted.filter((l) => !ctx.liabilities?.has(l.asset));
     const legs = allLegs.filter((l) => ctx.universe.has(l.asset));
     const unpricedLegs = allLegs.filter((l) => !ctx.universe.has(l.asset));
-    const registry = ctx.registry ?? STAKING_BY_KEY;
     let links: PositionLink[] | null = null;
     const flags: string[] = [];
     let counterparty: string | null = null;
@@ -188,6 +198,7 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
       legs,
       unpricedLegs,
       liabilityLegs,
+      ...(interestLegs.length > 0 ? { interestLegs } : {}),
       links: links ?? undefined,
       gasWei: meta?.gasWei ?? BigInt(0),
       venue,

@@ -84,8 +84,9 @@ function tx(block: number, hash: string, to: string): EsNormalTx {
 /** Market quotes: ETH and WETH 2,000 then 2,500, USDC 1. `extra` overrides (e.g. a priced debt token). */
 type Market = (asset: string, t: number) => PriceQuote | null;
 const market =
-  (extra: Market = () => null): Market =>
+  (extra: Market = () => null, drop: (asset: string, t: number) => boolean = () => false): Market =>
   (asset, t) => {
+    if (drop(asset, t)) return null;
     const x = extra(asset, t);
     if (x) return x;
     const p = basePrices.at(asset, t);
@@ -104,6 +105,8 @@ interface Fixture {
   positionStatus?: Map<string, { opening: PositionExtra; closing: PositionExtra }>;
   coverage?: CoverageCheck[];
   extra?: Market;
+  /** Market quotes to remove (a price gap). */
+  drop?: (asset: string, t: number) => boolean;
   scope?: Scope;
 }
 
@@ -119,7 +122,7 @@ function build(f: Fixture): Report {
   const symbolOf = (k: string) => universe.get(k)?.symbol ?? liab.get(k)?.symbol ?? "?";
   const groups = groupAndClassify(n, { wallet: W, universe: new Set(universe.keys()), symbolOf, counterpartyType: cp, registry, liabilities: new Set(liab.keys()), collects: f.collects });
   const rates = f.rates ?? new Map();
-  const quote = withConversionEstimates(market(f.extra), rates, { startTs: START_TS, endTs: END_TS }, 0.9, registry);
+  const quote = withConversionEstimates(market(f.extra, f.drop), rates, { startTs: START_TS, endTs: END_TS }, 0.9, registry);
   const pick = (src: Record<string, bigint>) => Object.fromEntries([...liab.keys()].map((k) => [k, src[k] ?? BigInt(0)]));
   return computeReport({
     scope: f.scope ?? "all",
@@ -678,4 +681,100 @@ describe("position math", () => {
     expect(next.totalSupplyShares > m.totalSupplyShares).toBe(true); // fee shares minted
     expect(expectedMarket(m, null, BigInt(100))).toBe(m);
   });
+});
+
+// ---------- Bug hunt 3: booking and disclosure ----------
+
+describe("bug hunt 3: positions and liabilities booking", () => {
+  /** A Morpho market held at the start (1,000 USDC supplied, 1 WETH collateral, 500 USDC borrowed) whose closing read failed. */
+  function morphoFailedClose(): Fixture {
+    const mp = { id: MARKET, loanToken: USDC, collateralToken: WETH_ADDRESS, oracle: RANDOM_CONTRACT, irm: MORPHO.adaptiveCurveIrm, lltv: BigInt("860000000000000000") };
+    const entries = morphoEntries(mp, { symbol: "USDC", decimals: 6 }, { symbol: "WETH", decimals: 18 });
+    const [sup, col, bor] = entries.map((e) => e.key);
+    const shares = (n: number) => BigInt(n) * BigInt(10) ** BigInt(12);
+    const st = (closing: "read_failed") => ({ opening: { status: "held" as const }, closing: { status: closing } });
+    return {
+      entries,
+      // As findPositions: a failed read leaves the quantity at 0 and the status read_failed; only supply and borrow have share facts.
+      opening: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [sup]: e6("1000"), [col]: E18, [bor]: e6("500") },
+      closing: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [sup]: BigInt(0), [col]: BigInt(0), [bor]: BigInt(0) },
+      rates: new Map([
+        [sup, { opening: { rate: "0.000001", shares: shares(1000) }, closing: null, failed: { opening: false, closing: true } }],
+        [bor, { opening: { rate: "0.000001", shares: shares(500) }, closing: null, failed: { opening: false, closing: true } }],
+      ]),
+      positionStatus: new Map([[sup, st("read_failed")], [col, st("read_failed")], [bor, st("read_failed")]]),
+    };
+  }
+
+  it("a failed position read shows n/a in positions, liabilities and exposures, never a silent 0", () => {
+    const r = build(morphoFailedClose());
+    const col = r.positions.find((p) => p.kind === "morpho_collateral")!;
+    expect(col.closing.status).toBe("read_failed");
+    expect(col.closing.usd).toBeNull();
+    const debt = r.liabilities.find((x) => x.asset === morphoKey(MARKET, "borrow"))!;
+    expect(debt.closingUsd).toBeNull();
+    const eth = r.exposures.find((x) => x.label.startsWith("ETH exposure"))!;
+    const usd = r.exposures.find((x) => x.label.startsWith("USD stablecoins"))!;
+    expect(eth.closingUsd).toBeNull();
+    expect(usd.closingUsd).toBeNull();
+    expect(usd.closingQty).toBeNull();
+  });
+
+  it("an Aave position whose index read failed keeps its value: the balance was read, only the interest evidence is missing", () => {
+    const f = aaveSupply();
+    const r = build({ ...f, rates: new Map([[A_USDC, { opening: { rate: "1", shares: BigInt(0) }, closing: null, failed: { opening: false, closing: true } }]]) });
+    const p = r.positions.find((x) => x.asset === A_USDC)!;
+    expect(p.closing.status).toBe("held");
+    expect(p.closing.usd).toBe("500.5");
+    expect(r.summary.closingUsd).toBe("1000.5");
+    expect(r.exposures.find((x) => x.label.startsWith("USD stablecoins"))!.closingUsd).toBe("1000.5");
+    // The growth the index cannot back stays an open question.
+    expect(r.review.some((x) => x.categoryLabel === "Unreconciled difference" && x.details.includes("aEthUSDC"))).toBe(true);
+  });
+
+  it("splits the interest Aave V3 mints on an aToken transfer from the transfer itself", () => {
+    // aEthUSDC held at the start (index 1.01). At block 150 (index 1.0101) the wallet sends all of it to another
+    // wallet: Aave mints the 10 USDC of interest accrued since the last action (0x0 to the wallet), then transfers
+    // the whole balance, 1,000.099009. Only 0.099009 of interest falls inside the period.
+    const r = build({
+      entries: aaveEntries(RESERVES, new Set([A_USDC]), metaOf),
+      txs: [tx(150, "0xmove", A_USDC)],
+      tokens: [tok(150, "0xmove", A_USDC, ZERO_ADDRESS, W, e6("10")), tok(150, "0xmove", A_USDC, W, EOA, e6("1000.099009"))],
+      opening: { [USDC]: BigInt(0), [A_USDC]: e6("1000") },
+      closing: { [USDC]: BigInt(0), [A_USDC]: BigInt(0) },
+      rates: new Map([[A_USDC, { opening: { rate: "1.01", shares: BigInt(990099009) }, closing: { rate: "1.0102", shares: BigInt(0) }, failed: { opening: false, closing: false } }]]),
+    });
+    const out = r.transfers.find((t) => t.hash === "0xmove")!;
+    expect(out.qty).toBe("1000.099009");
+    expect(r.positions.find((p) => p.asset === A_USDC)!.interestQty).toBe("0.099009");
+    expect(allReconcile(r)).toBe(true);
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("the PDF labels the liability price column as the screen does", async () => {
+    const r = build(aaveBorrow());
+    const t = flat(pdfText(await renderToBuffer(<ReportPdf r={r} />)));
+    expect(t.includes("Effect on net value")).toBe(false);
+    expect(t.includes("Price effect")).toBe(true);
+  }, 60_000);
+
+  it("a range rebalance carries the lots with their dates and sources, like a conversion", () => {
+    // The pool moved 150 USDC of the position into 0.65 WETH. The WETH side's new lots come from the USDC side's
+    // start-date lots: they keep that source and date, never become lots bought on the rebalance day.
+    const r = build(uniswapFixture());
+    const weth = r.lots.filter((l) => l.boundary === "closing" && l.asset === uniswapKey("7", 1));
+    expect(weth.length).toBeGreaterThan(0);
+    expect(weth.map((l) => l.source)).toEqual(weth.map(() => "period"));
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("borrowed funds and interest without a price enter the lots with an unknown basis, never as a known zero cost", () => {
+    // No WETH quote at the borrow; no USDC quote at the cutoff (when the period-end interest is measured).
+    const b = build({ ...aaveBorrow(), drop: (a, t) => a === WETH_ADDRESS && t === ts(120) });
+    expect(b.lots.filter((l) => l.boundary === "closing" && l.asset === WETH_ADDRESS).map((l) => l.source)).toEqual(["unknown"]);
+    const s = build({ ...aaveSupply(), drop: (a, t) => a === USDC && t === END_TS });
+    // The 0.20 of interest measured at the cutoff, when USDC has no quote.
+    expect(s.lots.filter((l) => l.boundary === "closing" && l.asset === A_USDC && l.source === "unknown").map((l) => l.qty)).toEqual(["0.2"]);
+  });
+
 });

@@ -428,7 +428,7 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
             <Text style={s.h2} minPresenceAhead={60}>{`${LIABILITIES_LABEL} (${r.liabilities.length})`}</Text>
             <Text style={s.sub}>{ascii(`Debt in underlying units, valued at the underlying quote. Borrowed funds are not inflows and repayments are not outflows: they change the liability.${m.scope === "core" ? " Not counted with the core scope." : ""}`)}</Text>
             <Table
-              cols={[{ h: "Liability", w: 14 }, { h: "Protocol", w: 11 }, { h: "Start", w: 9, r: true }, { h: "Borrowed", w: 9, r: true }, { h: "Repaid", w: 9, r: true }, { h: "Interest", w: 9, r: true }, { h: "End", w: 9, r: true }, { h: "Start value", w: 10, r: true }, { h: "End value", w: 10, r: true }, { h: "Effect on net value", w: 10, r: true }]}
+              cols={[{ h: "Liability", w: 14 }, { h: "Protocol", w: 11 }, { h: "Start", w: 9, r: true }, { h: "Borrowed", w: 9, r: true }, { h: "Repaid", w: 9, r: true }, { h: "Interest", w: 9, r: true }, { h: "End", w: 9, r: true }, { h: "Start value", w: 10, r: true }, { h: "End value", w: 10, r: true }, { h: "Price effect", w: 10, r: true }]}
               rows={r.liabilities.map((x) => [
                 asset(x.underlying, x.symbol),
                 x.protocol,

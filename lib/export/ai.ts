@@ -179,12 +179,12 @@ const BALANCE_TOTALS: Fields<Report["balanceTotals"]> = {
 
 const EXPOSURE: Fields<ExposureRow> = {
   label: "Exposure group (for example ETH, BTC, USD stablecoins).",
-  openingQty: "Quantity at opening, in the group's unit; null when a position's underlying quantity is unknown (failed rate read).",
-  openingUsd: "Value at opening.",
-  closingQty: "Quantity at cutoff.",
-  closingUsd: "Value at cutoff.",
-  deltaQty: "Change in quantity.",
-  deltaUsd: "Change in value.",
+  openingQty: "Quantity at opening, in the group's unit; null when a position's quantity is unknown (failed read).",
+  openingUsd: "Value at opening; null when a held amount has no price or a position read failed.",
+  closingQty: "Quantity at cutoff, or null.",
+  closingUsd: "Value at cutoff, or null.",
+  deltaQty: "Change in quantity, or null.",
+  deltaUsd: "Change in value, or null.",
 };
 
 const ROLL: Fields<RollRow> = {
@@ -450,7 +450,7 @@ const POSITION_FACTS: Fields<PositionFacts> = {
   shares: "Shares read on-chain, or null.",
   conversionRate: "Underlying per share, or null.",
   priceUsd: "Underlying price used, or null.",
-  usd: "Value, or null.",
+  usd: "Value, or null (no price, or a failed read: never a silent 0).",
   valuationMethod: "How it was valued, or null.",
   status: "held, not_held, unsupported_custody or read_failed.",
   collectible: "Uniswap v3: fees and owed tokens collectible at the block (shown, not counted), or null.",

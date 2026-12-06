@@ -15,7 +15,7 @@ import { type HistoryRun, cachedHistory, historyKey, storeHistory } from "./hist
 import type { Lot } from "./lots";
 import { groupAndClassify } from "./classify";
 import { applyIntents, intentCandidates, readReceipts } from "./intents";
-import { computeReport, type PriceBook, type PriceQuote } from "./compute";
+import { computeReport, type PositionExtra, type PriceBook, type PriceQuote } from "./compute";
 import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, unreadableToken, type ExcludedToken } from "./discovery";
 import { normalize } from "./normalize";
 import { isDebtLike, splitRegistry } from "./positions";
@@ -258,6 +258,16 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
       }
     }
   }
+  // A position or debt token whose balanceOf failed is a read failure in the positions table, never "not held" at 0.
+  const positionStatus = new Map(found.status);
+  const heldAt = (raw: bigint | undefined): PositionExtra => ({ status: (raw ?? BigInt(0)) > BigInt(0) ? "held" : "not_held" });
+  for (const k of new Set([...openRead.unread, ...closeRead.unread])) {
+    if (!registry.has(k) || positionStatus.has(k)) continue;
+    positionStatus.set(k, {
+      opening: openRead.unread.includes(k) ? { status: "read_failed" } : heldAt(opening[k]),
+      closing: closeRead.unread.includes(k) ? { status: "read_failed" } : heldAt(closing[k]),
+    });
+  }
   for (const k of unsupported) {
     const a = universe.get(k)!;
     const d = discovered.get(k);
@@ -442,7 +452,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
       opening: Object.fromEntries([...liabAssets.keys()].map((k) => [k, opening[k] ?? BigInt(0)])),
       closing: Object.fromEntries([...liabAssets.keys()].map((k) => [k, closing[k] ?? BigInt(0)])),
     },
-    positionStatus: found.status,
+    positionStatus,
   });
 }
 

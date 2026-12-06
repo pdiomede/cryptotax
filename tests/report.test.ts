@@ -1,7 +1,8 @@
 // The whole report pipeline (lib/engine/report.ts) with mocked providers: no network, no API keys.
 // Covers what only the assembly step decides: failed balance reads and counterparty types.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { STETH, SUSDE, ZERO_ADDRESS } from "@/lib/config/staking";
+import { STETH, SUSDE, ZERO_ADDRESS, type StakingAsset } from "@/lib/config/staking";
+import { aaveEntries } from "@/lib/engine/positions";
 import type { EsNormalTx, EsTokenTx } from "@/lib/types";
 
 const W = "0x1111111111111111111111111111111111111111";
@@ -12,6 +13,10 @@ const tsOf = (block: number) => String(START + (block - 100) * 12);
 /** What the mocked chain and Etherscan return; reset before each test. */
 const S = {
   failStethAt: null as number | null,
+  /** Token whose balanceOf fails at a block. */
+  failAt: null as { token: string; block: number } | null,
+  /** Position entries findPositions returns (Aave V3 entries are read with balanceOf like any token). */
+  entries: [] as StakingAsset[],
   txs: [] as EsNormalTx[],
   tokentx: [] as EsTokenTx[],
   balances: {} as Record<string, Record<number, bigint>>,
@@ -28,7 +33,7 @@ vi.mock("@/lib/providers/llama", async (orig) => ({
 }));
 vi.mock("@/lib/engine/positionsReport", async (orig) => ({
   ...(await orig<object>()),
-  findPositions: async () => ({ entries: [], movements: [], collects: new Map(), opening: {}, closing: {}, rates: new Map(), status: new Map(), coverage: [], aaveUnavailable: false }),
+  findPositions: async () => ({ entries: S.entries, movements: [], collects: new Map(), opening: {}, closing: {}, rates: new Map(), status: new Map(), coverage: [], aaveUnavailable: false }),
 }));
 vi.mock("@/lib/providers/etherscan", async (orig) => ({
   ...(await orig<object>()),
@@ -67,6 +72,7 @@ const client = {
     const a = address.toLowerCase();
     if (functionName === "balanceOf") {
       if (a === STETH && block === S.failStethAt) throw new Error("node error");
+      if (a === S.failAt?.token && block === S.failAt.block) throw new Error("node error");
       return S.balances[a]?.[block] ?? BigInt(0);
     }
     if (functionName === "sharesOf") return (E18 * BigInt(8)) / BigInt(10);
@@ -89,12 +95,29 @@ const run = () => generateReport({ address: W, startDate: "2023-11-14", endDate:
 
 beforeEach(() => {
   S.failStethAt = null;
+  S.failAt = null;
+  S.entries = [];
   S.txs = [];
   S.tokentx = [];
   S.balances = {};
 });
 
 describe("report assembly with mocked providers", () => {
+  it("shows an Aave position whose balance read failed as read failed with no value, never held at 0", async () => {
+    // 1,000 aEthUSDC supplied before the start; the closing balanceOf fails after its retries.
+    const USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+    const A_USDC = "0xa000000000000000000000000000000000000001";
+    S.entries = aaveEntries([{ asset: USDC, aToken: A_USDC, variableDebt: ZERO_ADDRESS, stableDebt: ZERO_ADDRESS }], new Set([A_USDC]), (a) => (a === USDC ? { symbol: "USDC", decimals: 6 } : { symbol: "aEthUSDC", decimals: 6 }));
+    S.balances[A_USDC] = { 100: BigInt(1000) * BigInt(10) ** BigInt(6), 200: BigInt(1000) * BigInt(10) ** BigInt(6) };
+    S.failAt = { token: A_USDC, block: 200 };
+    const r = await run();
+    const p = r.positions.find((x) => x.asset === A_USDC)!;
+    expect(p.opening.status).toBe("held");
+    expect(p.closing.status).toBe("read_failed");
+    expect(p.closing.usd).toBeNull();
+    expect(r.exposures.find((x) => x.label.startsWith("USD stablecoins"))!.closingUsd).toBeNull();
+  });
+
   it("keeps a staking token whose balance read failed: listed, its stake linked, never excluded as unsupported", async () => {
     // 1 stETH at the start, a Lido stake of 1 ETH in the period; the closing balanceOf fails.
     S.balances[STETH] = { 100: E18, 200: BigInt(2) * E18 };

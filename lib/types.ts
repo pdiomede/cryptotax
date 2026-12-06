@@ -239,6 +239,8 @@ export interface TxGroup {
   unpricedLegs: Leg[];
   /** Net legs of debt tokens and borrow positions (liabilities, never assets). */
   liabilityLegs?: Leg[];
+  /** Aave V3 interest minted to the wallet on an aToken transfer (from 0x0), kept apart from the transfer. */
+  interestLegs?: Leg[];
   /** Verified protocol links that explain every leg (set for CONVERT, BORROW, REPAY, POSITION, REBALANCE). */
   links?: PositionLink[];
   gasWei: bigint;

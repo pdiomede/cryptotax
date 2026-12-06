@@ -172,9 +172,9 @@ export function methodNotes(scope: Scope, opts: { costMethod?: CostMethod; basis
     "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
     "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the cost lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
     "DeFi positions (Aave V3, allowlisted ERC-4626 vaults incl. MetaMorpho, Morpho Blue markets, Uniswap v3 liquidity) are read on-chain at both blocks. The receipt (aToken, vault share, market position, LP side) is the position: its underlying is not counted again, and it maps to the underlying only in the exposure groups.",
-    "Supply, withdraw, deposit and redeem are linked by the protocol's mint, burn or event in the same transaction and carry the cost basis. Interest on a supplied position is the growth backed by share evidence (aToken scaled balance x index, Morpho supply shares) and enters the lots at market value. Unmatched contract flows stay provisional.",
+    "Supply, withdraw, deposit and redeem are linked by the protocol's mint, burn or event in the same transaction and carry the cost basis. Interest on a supplied position is the growth backed by share evidence (aToken scaled balance x index, Morpho supply shares) and enters the lots at market value; the interest Aave mints on an aToken transfer is interest, not part of the transfer. Unmatched contract flows stay provisional.",
     "Borrowed funds are not external inflows and repayments are not external outflows: they change the liability. Debt tokens are never assets. Liabilities are valued at the underlying quote; their growth backed by the debt index or borrow shares is interest expense, the rest is a price effect. The value bridge closes on the net value (tracked assets minus tracked liabilities).",
-    "Uniswap v3: amounts come from positions() and the pool's slot0 with the standard liquidity math. Fees count only when verified (a Collect event beyond the principal removed; uncollected fees from a static collect call are shown but not counted). An NFT held by a staking or lending contract is unsupported custody.",
+    "Uniswap v3: amounts come from positions() and the pool's slot0 with the standard liquidity math. Fees count only when verified (a Collect event beyond the principal removed; uncollected fees from a static collect call are shown but not counted). A range rebalance carries the lots with their dates; no result is posted. An NFT held by a staking or lending contract is unsupported custody.",
     "Other rebasing tokens (other lending markets and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
     "USD prices come from DefiLlama at the transaction time (5 minute buckets); the CSV files give the time of each price point used. Stablecoins use their market price, so depegs show up.",
     "Amounts are kept at full precision. Displayed figures are rounded after summing, so rows may not add up to the cent. The CSV files and the JSON snapshot keep full precision.",
@@ -489,7 +489,8 @@ export function computeReport(input: ComputeInput): Report {
     if (!inScope(k)) return;
     rollOf(k).income += raw;
     addIncome(g, mt === "fees" ? "lp_fees" : "interest", k, q, quote ? v : null, row.eventId);
-    if (raw > BigInt(0)) book.add(k, q, quote?.price ?? ZERO, g.ts, "income");
+    // No price: the cost of the income is unknown, never a known zero.
+    if (raw > BigInt(0)) book.add(k, q, quote?.price ?? ZERO, g.ts, quote ? "income" : "unknown");
     else {
       const c = book.consume(k, q.neg());
       holding = holding.add(v.neg().sub(c.basis));
@@ -627,8 +628,8 @@ export function computeReport(input: ComputeInput): Report {
     let basis: BasisSource | null = null;
     if (inScope(a)) {
       if (borrow) {
-        // Borrowed funds enter the lots at market value; they are not an external inflow.
-        book.add(a, q, quote?.price ?? ZERO, g.ts);
+        // Borrowed funds enter the lots at market value (unknown without a price); they are not an external inflow.
+        book.add(a, q, quote?.price ?? ZERO, g.ts, quote ? "acquired" : "unknown");
         rollOf(a).borrowNet += lk.assetQty;
       } else {
         const c = book.consume(a, q);
@@ -699,11 +700,16 @@ export function computeReport(input: ComputeInput): Report {
     const ins = g.legs.filter((l) => l.delta > BigInt(0));
     let basis = ZERO;
     let valueOut = ZERO;
+    /** The slices that left the side that shrank (a shortfall is an unknown-cost slice). */
+    const taken: Lot[] = [];
+    let scopedOuts = 0;
     for (const l of outs) {
       addTo(rebalQ, l.asset, l.delta);
       if (!inScope(l.asset)) continue;
       const q = qty(l.asset, -l.delta);
       const c = book.consume(l.asset, q);
+      scopedOuts++;
+      taken.push(...c.slices, ...(c.shortfall.gt(0) ? [{ qty: c.shortfall, unitCost: ZERO, acquiredTs: g.ts, source: "unknown" as const, unitCostEur: ZERO }] : []));
       basis = basis.add(c.basis);
       valueOut = valueOut.add(q.mul(quoteOf(l.asset, g.ts)?.price ?? ZERO));
       rollOf(l.asset).rebalance += l.delta;
@@ -716,7 +722,13 @@ export function computeReport(input: ComputeInput): Report {
       if (!inScope(l.asset)) return;
       const q = qty(l.asset, l.delta);
       const share = totalIn.gt(0) ? inVals[i].div(totalIn) : new D(1).div(scopedIns.length || 1);
-      book.add(l.asset, q, basis.mul(share).div(q), g.ts);
+      const takenQty = sum(taken.map((x) => x.qty));
+      if (scopedOuts === 1 && takenQty.gt(0)) {
+        // Not a disposal: the lots of the side that shrank carry over with their dates and sources, scaled to
+        // the quantity received and to this side's share of the basis.
+        const k = q.div(takenQty);
+        book.addSlices(l.asset, taken.map((x) => ({ ...x, qty: x.qty.mul(k), unitCost: x.unitCost.mul(share).div(k), unitCostEur: x.unitCostEur != null ? x.unitCostEur.mul(share).div(k) : x.unitCostEur })));
+      } else book.add(l.asset, q, basis.mul(share).div(q), g.ts);
       rollOf(l.asset).rebalance += l.delta;
     });
     // Basis with nowhere to go (only one side changed, rounding) leaves the lots as a holding result.
@@ -812,6 +824,8 @@ export function computeReport(input: ComputeInput): Report {
       liabRoll(d.asset).moves++;
       if (!g.links) bookUnlinkedLiability(g, d);
     }
+    // Interest Aave minted on an aToken transfer: income, not part of the transfer.
+    for (const l of g.interestLegs ?? []) bookIncome(g, l.asset, l.delta, INTEREST_LABEL.aave_supply, "interest");
     if (g.gasWei > BigInt(0)) addTo(moved, ETH_KEY, -g.gasWei);
 
     switch (g.category) {
@@ -1291,7 +1305,7 @@ export function computeReport(input: ComputeInput): Report {
     path.set(k, p);
   };
   for (const g of groups) {
-    for (const l of g.legs) if (registry.get(l.asset)?.read.kind === "aave" || registry.get(l.asset)?.read.kind === "computed") walk(l.asset, input.opening[l.asset] ?? BigInt(0), l.delta);
+    for (const l of [...(g.interestLegs ?? []), ...g.legs]) if (registry.get(l.asset)?.read.kind === "aave" || registry.get(l.asset)?.read.kind === "computed") walk(l.asset, input.opening[l.asset] ?? BigInt(0), l.delta);
     for (const l of g.liabilityLegs ?? []) walk(l.asset, liab.opening[l.asset] ?? BigInt(0), l.delta);
   }
   const pathOf = (k: string, open: bigint, close: bigint) => {
@@ -1491,7 +1505,9 @@ export function computeReport(input: ComputeInput): Report {
     const o = liab.opening[k] ?? BigInt(0);
     const cl = liab.closing[k] ?? BigInt(0);
     const r = liabRoll(k);
-    if (o === BigInt(0) && cl === BigInt(0) && r.moves === 0) continue;
+    // A failed protocol read (Morpho borrow) leaves the debt at 0: listed with its value n/a, like the position.
+    const unread = { opening: input.positionStatus?.get(k)?.opening.status === "read_failed", closing: input.positionStatus?.get(k)?.closing.status === "read_failed" };
+    if (o === BigInt(0) && cl === BigInt(0) && r.moves === 0 && !unread.opening && !unread.closing) continue;
     const scoped = inScope(k);
     const q0 = scoped ? need(k, startTs) : quoteOf(k, startTs);
     const q1 = scoped ? need(k, endTs) : quoteOf(k, endTs);
@@ -1565,10 +1581,10 @@ export function computeReport(input: ComputeInput): Report {
       inScope: scoped,
       openingQty: str(qty(k, o)),
       openingPrice: q0 ? str(q0.price) : null,
-      openingUsd: q0 ? str(u0) : o === BigInt(0) ? "0" : null,
+      openingUsd: unread.opening ? null : q0 ? str(u0) : o === BigInt(0) ? "0" : null,
       closingQty: str(qty(k, cl)),
       closingPrice: q1 ? str(q1.price) : null,
-      closingUsd: q1 ? str(u1) : cl === BigInt(0) ? "0" : null,
+      closingUsd: unread.closing ? null : q1 ? str(u1) : cl === BigInt(0) ? "0" : null,
       borrowedQty: str(qty(k, r.borrowed)),
       borrowedUsd: str(r.borrowedUsd),
       repaidQty: str(qty(k, r.repaid)),
@@ -1600,10 +1616,12 @@ export function computeReport(input: ComputeInput): Report {
     const flagged = !!extra && [extra.opening.status, extra.closing.status].some((x) => x === "unsupported_custody" || x === "read_failed");
     if (o === BigInt(0) && cl === BigInt(0) && moves === 0 && !flagged) continue;
     const rr = stakingRates.get(k);
-    const facts = (raw: bigint, fact: StakingRates["opening"] | undefined, ts: number, ex: PositionExtra | undefined, failedRead: boolean): PositionFacts => {
+    const facts = (raw: bigint, fact: StakingRates["opening"] | undefined, ts: number, ex: PositionExtra | undefined, failedRate: boolean): PositionFacts => {
       const q = qty(k, raw);
       const pq = quoteOf(k, ts);
-      const rate = st.read.kind === "rate" ? (fact ? new D(fact.rate) : null) : new D(1);
+      // A failed share read, or a failed protocol read (Morpho collateral, Uniswap sides): the quantity is unknown.
+      const failedRead = failedRate || ex?.status === "read_failed";
+      const rate = failedRead ? null : st.read.kind === "rate" ? (fact ? new D(fact.rate) : null) : new D(1);
       return {
         qty: str(q),
         underlyingQty: rate ? str(q.mul(rate)) : null,
@@ -1635,9 +1653,10 @@ export function computeReport(input: ComputeInput): Report {
       underlyingSymbol: st.underlyingSymbol,
       liability: isL,
       inScope: inScope(k),
-      // A vault's quantity is its balanceOf: a failed rate read (a gap in conversion_rates) leaves it valued at its quote.
-      opening: facts(o, rr?.opening, startTs, extra?.opening, kind !== "vault" && !!rr?.failed.opening),
-      closing: facts(cl, rr?.closing, endTs, extra?.closing, kind !== "vault" && !!rr?.failed.closing),
+      // Vaults and Aave tokens are read with balanceOf: a failed rate or index read (missing evidence) leaves them
+      // valued. Only a computed position (Morpho) loses its quantity with the read.
+      opening: facts(o, rr?.opening, startTs, extra?.opening, st.read.kind === "computed" && !!rr?.failed.opening),
+      closing: facts(cl, rr?.closing, endTs, extra?.closing, st.read.kind === "computed" && !!rr?.failed.closing),
       flowQty: str(qty(k, flow)),
       interestQty: str(qty(k, interestRaw)),
       interestUsd: isL ? (liabRow?.interestUsd ?? null) : str(incomeUsdOf.get(k) ?? ZERO),
@@ -1820,10 +1839,12 @@ export function computeReport(input: ComputeInput): Report {
       cq = cq.add(dec(p.closing.underlyingQty).mul(sign));
       ou = ou.add(dec(p.opening.usd).mul(sign));
       cu = cu.add(dec(p.closing.usd).mul(sign));
-      openNa ||= unpriced(p.opening.qty, p.opening.usd);
-      closeNa ||= unpriced(p.closing.qty, p.closing.usd);
-      openQtyNa ||= qtyUnknown(p.opening);
-      closeQtyNa ||= qtyUnknown(p.closing);
+      // A failed read leaves the quantity at 0 with no value: unknown, never a silent 0.
+      const unread = (f: PositionFacts) => f.status === "read_failed";
+      openNa ||= unread(p.opening) || unpriced(p.opening.qty, p.opening.usd);
+      closeNa ||= unread(p.closing) || unpriced(p.closing.qty, p.closing.usd);
+      openQtyNa ||= unread(p.opening) || qtyUnknown(p.opening);
+      closeQtyNa ||= unread(p.closing) || qtyUnknown(p.closing);
     }
     return {
       label: grp.label,

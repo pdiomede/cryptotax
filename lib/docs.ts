@@ -138,10 +138,10 @@ export const DOCS: DocSection[] = [
       {
         list: [
           "The receipt (aToken, vault share, market position, LP side) is the position: it is counted once, and its underlying appears only in the exposures.",
-          "Supply, withdraw, deposit and redeem are linked conversions that carry the cost basis. Interest counts only when the index or shares back it; Uniswap v3 fees only when verified. Uncollected fees are shown but not counted.",
+          "Supply, withdraw, deposit and redeem are linked conversions that carry the cost basis; a Uniswap v3 range rebalance carries the lots with their dates. Interest counts only when the index or shares back it, including the interest Aave mints on an aToken transfer; Uniswap v3 fees only when verified. Uncollected fees are shown but not counted.",
           "Borrowed funds are not inflows and repayments are not outflows: they change the liability, shown in its own table with interest and price effect. Debt tokens are never assets.",
           "Net value is the value of tracked assets minus tracked liabilities.",
-          "A position NFT held by a staking or lending contract is listed as unsupported custody and not counted. A contract outflow that matches no supported position stays a provisional open question.",
+          "A position NFT held by a staking or lending contract is listed as unsupported custody and not counted. A failed position read shows n/a, never 0. A contract outflow that matches no supported position stays a provisional open question.",
         ],
       },
     ],
