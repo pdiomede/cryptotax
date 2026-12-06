@@ -93,14 +93,15 @@ describe.runIf(ready)("consultant example snapshot", () => {
 });
 
 describe.runIf(!!savedPdf && !!savedZip)("consultant's saved PDF and ZIP", () => {
-  it("are reported as a mismatch when they come from two builds", async () => {
+  it("come from one build: they agree with each other and with report.json", async () => {
+    // Two different builds are caught as a mismatch by the fixture tests (reporting.test.tsx).
     const pdf = pdfFacts(pdfText(readFileSync(join(DIR, savedPdf!))));
     const zip = await JSZip.loadAsync(readFileSync(join(DIR, savedZip!)));
     const summaryName = Object.keys(zip.files).find((n) => /summary\.csv$/.test(n))!;
     const csv = csvFacts(await zip.file(summaryName)!.async("string"));
-    const diff = mismatches(pdf, csv);
-    // The PDF was built at 07:58 UTC and the ZIP at 08:03 UTC: different blocks and closing values.
-    expect(diff.length).toBeGreaterThan(0);
-    expect(diff.some((d) => d.startsWith("endBlock"))).toBe(true);
+    expect(mismatches(pdf, csv)).toEqual([]);
+    expect(csv.reportId).toBe(report!.meta.reportId);
+    expect(savedPdf).toBe(`${fileBase(report!)}.pdf`);
+    expect(savedZip).toBe(`${fileBase(report!)}_csv.zip`);
   });
 });
