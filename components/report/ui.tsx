@@ -44,6 +44,7 @@ export function Button({
   disabled,
   type = "button",
   tip,
+  tipAlign = "end",
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -52,6 +53,8 @@ export function Button({
   type?: "button" | "submit";
   /** Short help shown as a CSS tooltip on hover and keyboard focus. */
   tip?: string;
+  /** Tooltip edge aligned with the button: end (default) or start, for buttons near the left edge. */
+  tipAlign?: "start" | "end";
 }) {
   const tipId = useId();
   const base =
@@ -70,7 +73,7 @@ export function Button({
     >
       {children}
       {tip && (
-        <span className="tooltip" id={tipId} aria-hidden="true">
+        <span className={`tooltip${tipAlign === "start" ? " tip-start" : ""}`} id={tipId} aria-hidden="true">
           {tip}
         </span>
       )}

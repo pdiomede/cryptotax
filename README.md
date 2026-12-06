@@ -46,13 +46,15 @@ The launcher checks Node.js, pnpm and the dependencies, installs what is missing
 | `./runWebApp.sh --prod` | Builds and runs the production server (faster) |
 | `./runWebApp.sh --help` | Shows the options |
 
-The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter a wallet and a date range (or a quick range: last year, this year to date, last 30 or 7 days), press **Build report**, then use **Download snapshot (JSON)**, **Export CSV (ZIP)**, **Export PDF** or the **CSV** button of a table. Without the launcher, `pnpm install` then `pnpm dev` also reads `PORT_NUMBER`.
+The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter a wallet and a date range (or a quick range: last year, this year to date, last 30 or 7 days), press **Build report**, then use **AI ZIP Export**, **Export CSV (ZIP)**, **Export PDF** or the **CSV** button of a table. Without the launcher, `pnpm install` then `pnpm dev` also reads `PORT_NUMBER`.
 
 ## Exports
 
 Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
 
-CSV bundle (schema v6), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+**AI ZIP Export** holds the report JSON and `AI_GUIDE.md`, a guide generated for that report that explains every field, how the figures tie together and what the data cannot show, so an AI assistant can analyze it.
+
+CSV bundle (schema v7), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
 
 | File | One row per |
 |---|---|
@@ -62,13 +64,14 @@ CSV bundle (schema v6), one grain per file. USD is kept at full precision; signe
 | `staking.csv`, `conversions.csv` | staking or savings token (facts at both blocks), linked conversion (both event ids) |
 | `positions.csv`, `liabilities.csv` | DeFi position per block (opening, closing), liability (borrowed, repaid, interest, price effect) |
 | `tax_summary.csv`, `disposals.csv`, `income.csv` | figure per year (USD, EUR), lot slice disposed (dates, holding period, proceeds, cost, gain), income event |
+| `lots.csv`, `fx_rates.csv` | open lot at opening and at cutoff (cost, acquired date, holding period, value, unrealized gain), day of the period (ECB rate and fixing day) |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
 | `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
 | `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
 
-Changed in schema v6: `tax_summary.csv`, `disposals.csv` and `income.csv`; cost method, cost basis source and EUR totals in `summary.csv`; `fifo_cost_usd` renamed `cost_basis_usd` in `transfers.csv`; `basis_history`, `fx_rates` and `intent_orders` coverage checks.
+Changed in schema v7: `lots` and `fxRates` in the JSON, `lots.csv` and `fx_rates.csv`.
 
-Earlier schemas: v5 positions and liabilities, v4 staking and conversions, v3 asset ids (CAIP-19), v2 report ids and one grain per file.
+Earlier schemas: v6 tax summary, disposals, income, cost method and EUR, v5 positions and liabilities, v4 staking and conversions, v3 asset ids (CAIP-19), v2 report ids and one grain per file.
 
 ## Configuration
 

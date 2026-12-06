@@ -72,13 +72,14 @@ export const DOCS: DocSection[] = [
       { p: "Every build is one snapshot with a report ID. The screen, every PDF page and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff." },
       {
         list: [
-          "Download snapshot (JSON): the report itself; the PDF and every CSV can be rebuilt from it.",
+          "AI ZIP Export: the report JSON plus AI_GUIDE.md, a guide for that report that explains every field, how the figures tie together and what the data cannot show, so an AI assistant can analyze it.",
           "CSV: the button on each table downloads that table.",
           "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
           "Ledger rows have an event id (<tx>:<asset>:<in, out, gas, rebase or rate>) that the swaps, flows, conversions, fees and open questions files reference, plus movement_type (transfer, rebase, conversion, rate_change), valuation_method, conversion_rate and underlying_qty. USD keeps full precision; signed columns are positive into the wallet.",
           "staking.csv has one row per staking or savings token with its facts at both blocks; conversions.csv one row per linked conversion with both event ids.",
           "positions.csv has one row per DeFi position per block (opening, closing); liabilities.csv one row per debt with borrowed, repaid, interest and price effect.",
-          "tax_summary.csv has one row per figure and year in USD and EUR; disposals.csv one row per lot slice disposed (acquired date, holding period, proceeds, cost, gain); income.csv one row per income event. Schema v6.",
+          "tax_summary.csv has one row per figure and year in USD and EUR; disposals.csv one row per lot slice disposed (acquired date, holding period, proceeds, cost, gain); income.csv one row per income event.",
+          "lots.csv has one row per open lot at opening and at cutoff (cost, acquired date, holding period, value, unrealized gain); fx_rates.csv one row per day with the ECB rate and the fixing day used. Schema v7.",
           "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
           "Export PDF: page one with statuses, the tax summary on page two, open questions and the main tables, then an appendix with inactive assets, exposures, disposals, income, coverage checks and the ledger.",
         ],

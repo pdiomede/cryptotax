@@ -9,6 +9,8 @@ const BASE = "https://data-api.ecb.europa.eu/service/data/EXR/D.USD.EUR.SP00.A";
 export interface FxSeries {
   /** USD per EUR on the timestamp's UTC day (the latest fixing on or before it); null before the series. */
   usdPerEur(ts: number): Dec | null;
+  /** Day of the fixing used for the timestamp's UTC day; null before the series. */
+  fixingDay(ts: number): string | null;
   /** Number of fixings loaded. */
   count: number;
 }
@@ -37,22 +39,30 @@ export function parseEcbCsv(csv: string): [string, string][] {
 export function fxSeries(rows: [string, string][]): FxSeries {
   const days = rows.map((r) => r[0]);
   const values = rows.map((r) => new D(r[1]));
+  // Last fixing on or before the timestamp's day (binary search); -1 before the series.
+  const index = (ts: number) => {
+    const d = dayOf(ts);
+    let lo = 0;
+    let hi = days.length - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (days[mid] <= d) {
+        hit = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return hit;
+  };
   return {
     count: rows.length,
     usdPerEur(ts: number) {
-      const d = dayOf(ts);
-      // Last fixing on or before the day (binary search).
-      let lo = 0;
-      let hi = days.length - 1;
-      let hit = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (days[mid] <= d) {
-          hit = mid;
-          lo = mid + 1;
-        } else hi = mid - 1;
-      }
-      return hit >= 0 ? values[hit] : null;
+      const i = index(ts);
+      return i >= 0 ? values[i] : null;
+    },
+    fixingDay(ts: number) {
+      const i = index(ts);
+      return i >= 0 ? days[i] : null;
     },
   };
 }

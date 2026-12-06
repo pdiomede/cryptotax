@@ -20,9 +20,11 @@ import type {
   ExposureRow,
   FailedTxRow,
   FeeRow,
+  FxRateRow,
   InflowEvidence,
   LedgerRow,
   LiabilityRow,
+  LotRow,
   PositionFacts,
   PositionLink,
   PositionRow,
@@ -96,6 +98,8 @@ export interface ComputeInput {
   costMethod?: CostMethod;
   /** USD per EUR (ECB reference rate) of a timestamp's day; absent or null when unavailable. */
   fx?: (ts: number) => Dec | null;
+  /** Day of the ECB fixing used for a timestamp's day (earlier on weekends and holidays). */
+  fxFixingDay?: (ts: number) => string | null;
   /** Lots at the start block replayed from the wallet's full history (real acquisition cost and date). */
   openingLots?: Map<string, Lot[]>;
   /** Filled with the closing lot book, so a later period can start from it. */
@@ -271,6 +275,8 @@ export function computeReport(input: ComputeInput): Report {
     const q1 = qty(k, input.closing[k] ?? BigInt(0));
     if (q1.gt(0) && !need(k, endTs)) priceNotes.push(`No end-date price for ${info(k).symbol}: its closing value shows n/a and counts as 0 in totals.`);
   }
+  /** The seeded opening book, kept for the lots table. */
+  const openingBook = book.snapshot();
 
   const roll = new Map<string, Record<Bucket, bigint>>();
   const rollOf = (k: string) => {
@@ -1944,6 +1950,51 @@ export function computeReport(input: ComputeInput): Report {
   });
   if (input.captureLots) input.captureLots.lots = book.snapshot();
 
+  // ---------- Lot book at both boundaries, daily FX rates ----------
+  const lotRow = (boundary: LotRow["boundary"], k: string, l: Lot, ts: number, price: Dec | null): LotRow => {
+    const source = l.source ?? "acquired";
+    const { days, term } = holdingTerm(source === "unknown" ? null : l.acquiredTs, ts, source);
+    const cost = l.qty.mul(l.unitCost);
+    const costEur = fxAvailable && l.unitCostEur != null ? l.qty.mul(l.unitCostEur) : null;
+    const value = price ? l.qty.mul(price) : null;
+    const rate = fxAvailable ? fxOf(ts) : null;
+    const valueEur = value && rate && rate.gt(0) ? value.div(rate) : null;
+    return {
+      boundary,
+      asset: k,
+      assetId: info(k).assetId,
+      symbol: info(k).symbol,
+      qty: str(l.qty),
+      acquiredTs: term === "unknown" ? null : l.acquiredTs,
+      holdingDays: days,
+      term,
+      source,
+      unitCostUsd: str(l.unitCost),
+      costUsd: str(cost),
+      unitCostEur: costEur && l.unitCostEur != null ? str(l.unitCostEur) : null,
+      costEur: costEur ? str(costEur) : null,
+      priceUsd: price ? str(price) : null,
+      valueUsd: value ? str(value) : null,
+      unrealizedUsd: value ? str(value.sub(cost)) : null,
+      valueEur: valueEur ? str(valueEur) : null,
+      unrealizedEur: valueEur && costEur ? str(valueEur.sub(costEur)) : null,
+    };
+  };
+  const lots: LotRow[] = [
+    ...scopeKeys.flatMap((k) => (openingBook.get(k) ?? []).map((l) => lotRow("opening", k, l, startTs, P0(k)))),
+    ...scopeKeys.flatMap((k) => book.lotsOf(k).map((l) => lotRow("closing", k, l, endTs, P1(k)))),
+  ];
+  const fxRates: FxRateRow[] = [];
+  if (fxAvailable) {
+    const day = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+    const last = day(endTs);
+    for (let d = day(startTs); d <= last; d = day(Date.parse(`${d}T00:00:00Z`) / 1000 + 86400)) {
+      const ts = Date.parse(`${d}T12:00:00Z`) / 1000;
+      const rate = fxOf(ts);
+      fxRates.push({ date: d, usdPerEur: rate ? str(rate) : null, fixingDate: input.fxFixingDay?.(ts) ?? null });
+    }
+  }
+
   const report: Report = {
     meta: {
       ...input.meta,
@@ -2016,6 +2067,8 @@ export function computeReport(input: ComputeInput): Report {
     disposals,
     income: incomeRows,
     tax,
+    lots,
+    fxRates,
     coverage,
   };
   report.meta.reportId = computeReportId(report);

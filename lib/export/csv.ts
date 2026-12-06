@@ -38,7 +38,9 @@ export type TableId =
   | "ledger"
   | "tax_summary"
   | "disposals"
-  | "income";
+  | "income"
+  | "lots"
+  | "fx_rates";
 
 const legsText = (legs: { qty: string; symbol: string }[]) => legs.map((l) => `${l.qty} ${l.symbol}`).join(" + ");
 const iso = (ts: number | null) => (ts === null ? "" : fmtDateIso(ts));
@@ -141,6 +143,8 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ["cash_out_result_eur", tax.cashOut.realizedPlusUnrealized.eur],
         ["disposal_row_count", r.disposals.length],
         ["income_row_count", r.income.length],
+        ["lot_row_count", r.lots.length],
+        ["fx_rate_days", r.fxRates.length],
       ],
     },
     balances: {
@@ -582,6 +586,41 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         r.income.map((x) => [x.eventId, fmtDateIso(x.ts), x.hash, x.kind, INCOME_KIND_LABEL[x.kind], x.symbol, tokenAddress(x.asset), assetId(x.asset), x.qty, x.usd, x.fxRate, x.eur]),
       ),
     },
+    lots: {
+      id: "lots",
+      title: "Lot book",
+      role: "per_lot_per_boundary",
+      headers: ["report_id", "boundary", "asset", "token_address", "asset_id", "qty", "acquired_utc", "holding_days", "holding_term", "basis_source", "unit_cost_usd", "cost_usd", "unit_cost_eur", "cost_eur", "price_usd", "value_usd", "unrealized_usd", "value_eur", "unrealized_eur"],
+      rows: withId(
+        r.lots.map((x) => [
+          x.boundary,
+          x.symbol,
+          tokenAddress(x.asset),
+          x.assetId,
+          x.qty,
+          iso(x.acquiredTs),
+          x.holdingDays,
+          x.term,
+          x.source,
+          x.unitCostUsd,
+          x.costUsd,
+          x.unitCostEur,
+          x.costEur,
+          x.priceUsd,
+          x.valueUsd,
+          x.unrealizedUsd,
+          x.valueEur,
+          x.unrealizedEur,
+        ]),
+      ),
+    },
+    fx_rates: {
+      id: "fx_rates",
+      title: "EUR/USD reference rates",
+      role: "per_day",
+      headers: ["report_id", "date_utc", "usd_per_eur", "ecb_fixing_date"],
+      rows: withId(r.fxRates.map((x) => [x.date, x.usdPerEur, x.fixingDate])),
+    },
   };
 }
 
@@ -633,6 +672,8 @@ export function figureSources(r: Report) {
     { figure: "unrealized_usd", value: r.summary.unrealizedUsd, file: "value_bridge.csv", column: "usd", rule: "value_bridge.csv line_key = unrealized (cost lots left at the end, valued at end prices)" },
     { figure: "realized_net_usd", value: sumMoney(r.tax.years.map((y) => y.realized.net)).usd ?? "0", file: "disposals.csv", column: "gain_usd", rule: "sum(disposals.csv gain_usd where disposal_kind in (swap_to_stable, swap_to_crypto, stable_to_crypto))" },
     { figure: "income_total_usd", value: sumMoney(r.tax.years.map((y) => y.incomeTotal)).usd ?? "0", file: "income.csv", column: "usd", rule: "sum(income.csv usd where income_kind in (staking_rewards, interest, lp_fees, rebase))" },
+    { figure: "cash_out_basis_usd", value: r.tax.cashOut.basis.usd ?? "0", file: "lots.csv", column: "cost_usd", rule: "sum(lots.csv cost_usd where boundary = closing and price_usd is not empty)" },
+    { figure: "unrealized_cutoff_usd", value: r.tax.cashOut.unrealized.usd ?? "0", file: "lots.csv", column: "unrealized_usd", rule: "sum(lots.csv unrealized_usd where boundary = closing)" },
     { figure: "quantities_status", value: quantityStatus(r), file: "rollforward.csv", column: "difference", rule: "count(rollforward.csv rows where difference = 0) / count(rollforward.csv rows)" },
     { figure: "classification_status", value: classificationStatus(r), file: "review_items.csv", column: "", rule: "count(review_items.csv rows)" },
   ];
@@ -699,11 +740,6 @@ export function saveBlob(blob: Blob, filename: string) {
 export function downloadCsv(r: Report, id: TableId) {
   const table = csvTables(r)[id];
   saveBlob(new Blob(["﻿" + toCsv(table)], { type: "text/csv;charset=utf-8" }), `${fileBase(r)}_${id}.csv`);
-}
-
-/** The snapshot itself: the PDF and every CSV can be rebuilt from this file. */
-export function downloadSnapshot(r: Report) {
-  saveBlob(new Blob([JSON.stringify(r, null, 2) + "\n"], { type: "application/json" }), `${fileBase(r)}_report.json`);
 }
 
 export async function downloadZip(r: Report) {

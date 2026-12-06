@@ -50,8 +50,8 @@ describe.runIf(ready)("consultant example snapshot", () => {
     expect(fmtUsd(opening.toString())).toBe("$51.07");
   });
 
-  it("is schema 6 with the tax summary, disposals and income, from the full wallet history", () => {
-    expect(r.meta.schemaVersion).toBe(6);
+  it("is schema 7 with the tax summary, disposals, income, lots and FX rates, from the full wallet history", () => {
+    expect(r.meta.schemaVersion).toBe(7);
     expect(r.meta.costMethod).toBe("fifo");
     expect(r.meta.basisFrom).toBe("history");
     expect(r.coverage.find((c) => c.key === "basis_history")!.detail).toContain("Replayed 2021-05-23 to 2026-11-29");
@@ -64,6 +64,11 @@ describe.runIf(ready)("consultant example snapshot", () => {
     const swapGain = disposals.filter((d) => d.disposal_kind.startsWith("swap_") || d.disposal_kind === "stable_to_crypto").reduce((a, d) => a.add(d.gain_usd), new D(0));
     expect(swapGain.eq(r.summary.realizedUsd)).toBe(true);
     expect(fmtUsd(r.summary.realizedUsd)).toBe("-$0.79");
+    // The closing lots rebuild the cash-out basis; one ECB rate per day, weekends from Friday's fixing.
+    const closing = r.lots.filter((l) => l.boundary === "closing" && l.priceUsd !== null);
+    expect(closing.reduce((a, l) => a.add(l.costUsd), new D(0)).eq(r.tax.cashOut.basis.usd!)).toBe(true);
+    expect(r.fxRates.map((x) => x.date)).toEqual(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]);
+    expect(r.fxRates.find((x) => x.date === "2026-12-06")!.fixingDate).toBe("2026-12-04");
   });
 
   it("renders a PDF that agrees with the CSV bundle and labels the swap basis", async () => {

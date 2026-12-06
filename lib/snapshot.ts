@@ -9,8 +9,9 @@ import type { Report } from "@/lib/types";
  * 5: DeFi positions and liabilities, net value headlines, positions_checked coverage.
  * 6: tax summary, disposals and income rows (USD and EUR), cost basis method and history,
  *    transfers.csv cost_basis_usd (was fifo_cost_usd).
+ * 7: lot book at both boundaries (lots), daily ECB rates (fxRates), lots.csv and fx_rates.csv.
  */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /** JSON with object keys sorted at every level, so equal content gives equal text. */
 export function canonicalJson(value: unknown): string {

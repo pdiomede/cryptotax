@@ -29,7 +29,7 @@ All notable changes to this project are documented in this file. One version per
 - Headlines "Value of tracked assets", "Tracked liabilities" and "Net value"; the bridge closes on net value.
 - DeFi positions and liabilities section on screen and in the PDF; `positions.csv`, `liabilities.csv`, `positions_checked` coverage per protocol, staked NFTs flagged as unsupported custody (CSV schema v5).
 - CSV (per table or ZIP) and PDF exports.
-- Report ID on screen, every PDF page and every CSV file; JSON snapshot download, also in the ZIP.
+- Report ID on screen, every PDF page and every CSV file; JSON snapshot in the CSV and AI ZIP exports.
 - Effective cutoff, block hashes and a "Partial period" header for periods that end today.
 - Page one statuses (quantities, classification, data coverage) and an Open questions list with the question to answer.
 - Inflows split by evidence: likely staking rewards, returned principal, unresolved.
@@ -49,6 +49,10 @@ All notable changes to this project are documented in this file. One version per
 - `tax_summary.csv`, `disposals.csv` (one row per lot slice) and `income.csv` (CSV schema v6).
 - CoW Swap ETH orders linked from placement to fill or refund and booked as one swap; `intent_orders` coverage check.
 - UniswapX, 1inch Fusion and CoW Swap EthFlow venues; solver fills note that the wallet paid no gas.
+- AI ZIP Export: the report JSON plus `AI_GUIDE.md`, a guide generated for the report that explains every field, how the figures tie together and the data limits, for analysis with an AI assistant.
+- Lot book at opening and cutoff (cost, acquired date, holding period, unrealized gain) and the daily ECB rates in the JSON, with `lots.csv` and `fx_rates.csv` (schema v7).
+- CSS icons on the AI ZIP, CSV ZIP and PDF export buttons.
+- Bug-hunt prompts for phases 1 to 3 and for DeFi position data: `prompt1_bug_hunt.md`, `prompt2_bug_hunt.md`, `prompt3_bug_hunt.md`, `prompt_defi_fix.md`.
 
 ### Changed
 
@@ -73,6 +77,7 @@ All notable changes to this project are documented in this file. One version per
 - "FIFO cost" wording replaced by the chosen cost basis method; `fifo_cost_usd` renamed `cost_basis_usd` in `transfers.csv`.
 - Value bridge adds the unrealized P&L already accrued at opening when history lots are used.
 - README schema history condensed.
+- "Download snapshot (JSON)" replaced by AI ZIP Export.
 
 ### Fixed
 

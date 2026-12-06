@@ -411,6 +411,7 @@ export async function generateReport(req: ReportRequest, opts: ReportOptions = {
     scope: req.scope,
     costMethod,
     fx: fx ? (ts: number) => fx.usdPerEur(ts) : undefined,
+    fxFixingDay: fx ? (ts: number) => fx.fixingDay(ts) : undefined,
     openingLots,
     captureLots: opts.captureLots,
     meta: {

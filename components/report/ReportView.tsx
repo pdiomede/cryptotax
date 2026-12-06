@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CORE_LABEL } from "@/lib/config/tokens";
-import { downloadCsv, downloadSnapshot, downloadZip, type TableId } from "@/lib/export/csv";
+import { downloadAiZip } from "@/lib/export/ai";
+import { downloadCsv, downloadZip, type TableId } from "@/lib/export/csv";
 import { etherscanAddress, etherscanBlock, fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
 import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, INTEREST_LABEL, LIABILITIES_LABEL, NET_CLOSING_LABEL, PERIOD_CHANGE_LABEL, POSITION_STATUS_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
@@ -69,7 +70,7 @@ function SectionMenu() {
 }
 
 export function ReportView({ report }: { report: Report }) {
-  const [busy, setBusy] = useState<"zip" | "pdf" | null>(null);
+  const [busy, setBusy] = useState<"ai" | "zip" | "pdf" | null>(null);
   const csv = (id: TableId, label = "CSV", tip = "Download this table as CSV") => (
     <Button onClick={() => downloadCsv(report, id)} tip={tip}>
       {label}
@@ -95,10 +96,18 @@ export function ReportView({ report }: { report: Report }) {
       setBusy(null);
     }
   };
+  const exportAi = async () => {
+    setBusy("ai");
+    try {
+      await downloadAiZip(report);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-5">
-      <Header report={report} onPdf={exportPdf} onZip={exportZip} busy={busy} />
+      <Header report={report} onPdf={exportPdf} onZip={exportZip} onAi={exportAi} busy={busy} />
       <Statuses report={report} />
       {dataNotes(report).length > 0 && <Warnings warnings={dataNotes(report)} />}
       <Kpis report={report} />
@@ -175,7 +184,7 @@ function BlockLink({ n, hash }: { n: number; hash: string | null }) {
   );
 }
 
-function Header({ report, onPdf, onZip, busy }: { report: Report; onPdf: () => void; onZip: () => void; busy: string | null }) {
+function Header({ report, onPdf, onZip, onAi, busy }: { report: Report; onPdf: () => void; onZip: () => void; onAi: () => void; busy: string | null }) {
   const m = report.meta;
   return (
     <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
@@ -210,13 +219,16 @@ function Header({ report, onPdf, onZip, busy }: { report: Report; onPdf: () => v
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => downloadSnapshot(report)} disabled={!!busy} tip="The JSON snapshot: the PDF and every CSV can be rebuilt from it">
-          Download snapshot (JSON)
+        <Button onClick={onAi} disabled={!!busy} tipAlign="start" tip="Report JSON plus a guide that explains its structure to an AI assistant">
+          <span className="btn-icon icon-ai" aria-hidden="true" />
+          {busy === "ai" ? "Preparing..." : "AI ZIP Export"}
         </Button>
         <Button onClick={onZip} disabled={!!busy}>
+          <span className="btn-icon icon-zip" aria-hidden="true" />
           {busy === "zip" ? "Preparing..." : "Export CSV (ZIP)"}
         </Button>
         <Button variant="primary" onClick={onPdf} disabled={!!busy}>
+          <span className="btn-icon icon-pdf" aria-hidden="true" />
           {busy === "pdf" ? "Building PDF..." : "Export PDF"}
         </Button>
       </div>

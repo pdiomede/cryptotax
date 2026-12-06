@@ -806,7 +806,45 @@ export interface Report {
   income: IncomeRow[];
   /** Tax summary in a nutshell, per calendar year, in USD and EUR. */
   tax: TaxSummary;
+  /** Lot book at the opening and at the cutoff: what is held, its cost basis and acquisition date. */
+  lots: LotRow[];
+  /** Daily ECB reference rate (USD per EUR) for each UTC day of the period; empty when unavailable. */
+  fxRates: FxRateRow[];
   coverage: CoverageCheck[];
+}
+
+/** One open lot at a boundary of the period (assets in scope). */
+export interface LotRow {
+  boundary: "opening" | "closing";
+  asset: string;
+  assetId: string;
+  symbol: string;
+  qty: Num;
+  /** Null when the lot has no real acquisition date (start-date price or missing lots). */
+  acquiredTs: number | null;
+  /** Days held at the boundary; null when the acquisition date is unknown. */
+  holdingDays: number | null;
+  term: HoldingTerm;
+  source: LotSource;
+  unitCostUsd: Num;
+  costUsd: Num;
+  /** EUR cost at the acquisition day's ECB rate (pooled under average cost); null without a rate. */
+  unitCostEur: Num | null;
+  costEur: Num | null;
+  /** Price at the boundary; null when missing (the lot is then left out of value totals). */
+  priceUsd: Num | null;
+  valueUsd: Num | null;
+  unrealizedUsd: Num | null;
+  valueEur: Num | null;
+  unrealizedEur: Num | null;
+}
+
+/** ECB EUR/USD reference rate used for one UTC day. */
+export interface FxRateRow {
+  date: string;
+  usdPerEur: Num | null;
+  /** Day of the ECB fixing used: earlier than `date` on weekends, holidays and before publication. */
+  fixingDate: string | null;
 }
 
 // ---------- Tax view (legislation-neutral) ----------
