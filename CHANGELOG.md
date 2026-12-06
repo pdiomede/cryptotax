@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file. One version per
 - Coin logos in the report tables and the PDF.
 - Core assets tooltip listing each coin with its logo.
 - "Last 7 days" quick range.
+- GitHub button in the header that opens the source repository in a new tab.
 - USDS, USDe, RLUSD and PYUSD as core assets (core 12), verified against on-chain data and issuer sources; USDe in its own "Synthetic dollar" exposure line.
 - Chain id and CAIP-19 asset id per asset, `asset_id` column in the CSV files.
 - Full-history token discovery for all priced tokens: holdings with no activity in the period are listed; a `token_discovery` coverage check flags an incomplete history.

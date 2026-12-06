@@ -9,6 +9,9 @@ export const SITE_DESCRIPTION =
   "Turn on-chain activity into a clear, auditable tax report. See how a wallet's balance moved, separating external flows from trading, fees and income.";
 export const AUTHOR = { name: "Paolo Diomede", url: "https://pdiomede.com" };
 
+/** Source code repository, linked from the header. */
+export const REPO_URL = "https://github.com/pdiomede/cryptotax";
+
 /** Logo with transparent rounded corners (header, favicon). */
 export const LOGO = { src: "/cryptotax_logo.png", width: 344, height: 344 };
 /** Opaque square original: iOS rounds home-screen icons itself and paints transparent corners black. */

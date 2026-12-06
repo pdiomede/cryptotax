@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import Image from "next/image";
 import Link from "next/link";
 import { ThemeToggle, themeInitScript } from "@/components/ThemeToggle";
-import { APPLE_ICON, APP_NAME, AUTHOR, LOGO, SITE_DESCRIPTION, SITE_TITLE, SOCIAL_IMAGE, siteUrl } from "@/lib/site";
+import { APPLE_ICON, APP_NAME, AUTHOR, LOGO, REPO_URL, SITE_DESCRIPTION, SITE_TITLE, SOCIAL_IMAGE, siteUrl } from "@/lib/site";
 import { THEME_COLOR } from "@/lib/brand";
 import { APP_VERSION } from "@/lib/version";
 import "./globals.css";
@@ -102,6 +102,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <a href={REPO_URL} target="_blank" rel="noopener noreferrer" className="icon-btn has-tip" aria-label="Open the GitHub repository in a new tab">
+                <span className="github-icon" aria-hidden="true" />
+                <span className="tooltip" aria-hidden="true">
+                  Source code on GitHub
+                </span>
+              </a>
               <Link href="/docs" target="_blank" rel="noopener noreferrer" className="icon-btn has-tip" aria-label="Open the docs in a new tab">
                 <span className="help-icon" aria-hidden="true">
                   ?
