@@ -162,6 +162,11 @@
     transition: opacity 0.15s ease, transform 0.15s ease;
     z-index: 50;
   }
+  /* Anchored at the left edge, for labels in the first column. */
+  .tooltip.tip-start {
+    right: auto;
+    left: 0;
+  }
   .has-tip:hover > .tooltip,
   .has-tip:focus-visible > .tooltip {
     opacity: 1;
@@ -301,6 +306,15 @@
   }
   .switch[data-index="1"] .switch-thumb {
     transform: translateX(100%);
+  }
+  .switch[data-index="2"] .switch-thumb {
+    transform: translateX(200%);
+  }
+  .switch.switch-3 {
+    grid-template-columns: 1fr 1fr 1fr;
+  }
+  .switch.switch-3 .switch-thumb {
+    width: calc(33.3333% - 2px);
   }
   .switch-opt {
     position: relative;
@@ -694,6 +708,17 @@
   table.data tr.total td {
     font-weight: 600;
     background: var(--surface-2);
+  }
+  table.data tr.group td {
+    padding-top: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+  table.data tr.group:hover td {
+    background: transparent;
   }
 
   .bridge-bar {

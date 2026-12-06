@@ -13,6 +13,7 @@ const Body = z.object({
   startDate: date,
   endDate: date,
   scope: z.enum(["core", "all"]).default("core"),
+  costMethod: z.enum(["fifo", "lifo", "average"]).default("fifo"),
 });
 
 export async function POST(request: Request) {

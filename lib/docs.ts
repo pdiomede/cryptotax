@@ -22,6 +22,24 @@ export const DOCS: DocSection[] = [
     ],
   },
   {
+    id: "tax",
+    group: "Getting started",
+    title: "Tax summary",
+    blocks: [
+      { p: "The first section of the report: per calendar year (UTC), in USD and in EUR at the ECB reference rate of each day, the figures a tax consultant needs. No country rule is applied, so each line can be included or excluded." },
+      {
+        list: [
+          "Realized gains and losses on swaps, split by kind (crypto sold for stablecoins, crypto to crypto, stablecoins to crypto) and by holding period (up to 1 year, over 1 year).",
+          "Income received: staking rewards, lending interest, liquidity pool fees and rebases, valued when received. Inflows to classify (possible airdrops) are listed apart.",
+          "Costs paid: gas and borrow interest. Outflows with unknown treatment: transfers out and deposits to contracts, with the gain they would carry if they were sales.",
+          "If you cash out at cutoff: net value, cost basis of the coins held, unrealized gain and the realized plus unrealized result.",
+          "Where the cost basis came from: bought in the wallet, received from outside (value at receipt), income, or the start-date price when there is no history.",
+          "Cost basis: pick FIFO, LIFO or average cost in the form. The engine replays the wallet from its first transaction, so coins held at the start keep their real cost and date.",
+        ],
+      },
+    ],
+  },
+  {
     id: "first-report",
     group: "Getting started",
     title: "Build your first report",
@@ -30,7 +48,8 @@ export const DOCS: DocSection[] = [
         list: [
           "Enter a wallet address (0x...) or an ENS name.",
           "Pick the start and end date in the calendars, or use a quick range (last year, this year to date, last 30 or 7 days). Dates are UTC.",
-          "Press Build report. Active wallets or long periods can take a minute; repeat runs are faster.",
+          "Pick the cost basis method (FIFO, LIFO or average) and what totals include.",
+          "Press Build report. The first run replays the wallet's earlier history for the cost basis and can take a few minutes on an active wallet; repeat runs use the cache.",
         ],
       },
     ],
@@ -58,9 +77,10 @@ export const DOCS: DocSection[] = [
           "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
           "Ledger rows have an event id (<tx>:<asset>:<in, out, gas, rebase or rate>) that the swaps, flows, conversions, fees and open questions files reference, plus movement_type (transfer, rebase, conversion, rate_change), valuation_method, conversion_rate and underlying_qty. USD keeps full precision; signed columns are positive into the wallet.",
           "staking.csv has one row per staking or savings token with its facts at both blocks; conversions.csv one row per linked conversion with both event ids.",
-          "positions.csv has one row per DeFi position per block (opening, closing); liabilities.csv one row per debt with borrowed, repaid, interest and price effect. Schema v5.",
+          "positions.csv has one row per DeFi position per block (opening, closing); liabilities.csv one row per debt with borrowed, repaid, interest and price effect.",
+          "tax_summary.csv has one row per figure and year in USD and EUR; disposals.csv one row per lot slice disposed (acquired date, holding period, proceeds, cost, gain); income.csv one row per income event. Schema v6.",
           "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
-          "Export PDF: page one with statuses and open questions, the main tables, then an appendix with inactive assets, exposures, coverage checks and the ledger.",
+          "Export PDF: page one with statuses, the tax summary on page two, open questions and the main tables, then an appendix with inactive assets, exposures, disposals, income, coverage checks and the ledger.",
         ],
       },
     ],
@@ -135,7 +155,10 @@ export const DOCS: DocSection[] = [
     id: "swaps",
     group: "Report sections",
     title: "Swaps",
-    blocks: [{ p: "Every trade with venue, sold and bought legs, USD value, effective price, FIFO cost basis and swap result. The result says which lots it used: period basis (the opening balance at the start-date price, so the historical acquisition basis is unavailable), in-period lots, or both." }],
+    blocks: [
+      { p: "Every trade with venue, sold and bought legs, USD value, effective price, cost basis and swap result. The result says which lots it used: historical cost (lots from before the start), period basis (the start-date price), in-period lots, or a mix." },
+      { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch Fusion. No gas is charged when a solver sent the transaction." },
+    ],
   },
   {
     id: "flows",
@@ -171,7 +194,7 @@ export const DOCS: DocSection[] = [
     group: "Running the app",
     title: "Using cache",
     blocks: [
-      { p: "API responses for past data are saved in the .cache folder, so running the same wallet and period again is faster. Balances are always read fresh." },
+      { p: "API responses for past data are saved in the .cache folder, so running the same wallet and period again is faster: transaction lists, prices, ECB rates, receipts and the cost basis history. Balances are always read fresh." },
       { list: ["Clear it: delete the .cache folder.", "Turn it off: set DISABLE_CACHE=1 in config.env and restart the app."] },
     ],
   },
@@ -183,8 +206,8 @@ export const DOCS: DocSection[] = [
       {
         list: [
           "Ethereum mainnet only, one wallet at a time: transfers between your own wallets show as external flows.",
-          "No cost basis before the start date: opening balances use the start-date price (period basis).",
-          "FIFO only and USD only. NFTs are not covered.",
+          "Tax summary: calendar years in UTC, no country rules and no tax amounts. Transfers to an exchange or your own wallets are not sales the app can see. Coins received from outside cost their value at receipt.",
+          "Cost basis history: up to 20,000 rows per list; beyond it, opening balances use the start-date price. NFTs are not covered.",
           "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow.",
           "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report.",
         ],

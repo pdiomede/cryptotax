@@ -1,28 +1,35 @@
 {
   "meta": {
     "version": "0.0.1",
-    "generatedAt": "2026-12-06T11:07:55.048Z",
+    "generatedAt": "2026-12-06T12:04:36.493Z",
     "wallet": "0x6232ec3F402102448D6712d51cFC19c7892A2424",
     "ensName": null,
     "chain": "Ethereum mainnet",
     "startDate": "2026-11-30",
     "endDate": "2026-12-06",
     "startTs": 1795996800,
-    "endTs": 1796555150,
+    "endTs": 1796558478,
     "requestedEndTs": 1796601599,
     "startBlock": 26524358,
-    "endBlock": 26570744,
+    "endBlock": 26571020,
     "startBlockHash": "0x0f1af70cb99cccc297a908bac1b419ca3d7a83b78a6a2e643ee2ce643100c447",
-    "endBlockHash": "0x6c3ee4687faedcedf94a15b01bd084852365f35caf8afa7f000cfa22fbd9f715",
-    "reportId": "84644b3baacb561a",
-    "schemaVersion": 5,
+    "endBlockHash": "0x8e0b6f00f01972c06f91068fc9a510d7480470408999a7616440f972d12caed5",
+    "reportId": "2c64278cd80c575d",
+    "schemaVersion": 6,
     "partial": true,
     "scope": "core",
     "currency": "USD",
+    "costMethod": "fifo",
+    "basisFrom": "history",
+    "fx": {
+      "currency": "EUR",
+      "source": "ECB euro foreign exchange reference rates"
+    },
     "sources": [
       "Etherscan V2 API: transactions, internal transactions, token transfers (the full history in the all-tokens scope), beacon withdrawals, date to block",
       "Ethereum archive node (Alchemy): balances and block hashes at the start and end blocks, counterparty code checks",
-      "DefiLlama coins API: historical USD prices"
+      "DefiLlama coins API: historical USD prices",
+      "European Central Bank data API: daily EUR/USD reference rate (tax figures in EUR)"
     ],
     "method": [
       "Period boundaries are in UTC: the start date begins at 00:00:00 and the end date ends at 23:59:59. A period that ends today stops at the effective cutoff shown in the header (partial period).",
@@ -32,15 +39,17 @@
       "Every balance change in between is grouped by transaction and classified from the wallet's net change per asset (gas excluded).",
       "External flows (transfers in and out, contract inflows and outflows, staking withdrawals) are separated from the period value change, so deposits never count as gains.",
       "Inflows are split by evidence: staking withdrawals under 32 ETH are partial withdrawals (likely staking rewards), 32 ETH or more is a full withdrawal (returned principal). The validator's status is not checked. Other contract inflows stay unresolved until reviewed.",
-      "Cost basis: opening balances enter FIFO as period-basis lots at the start-date price, because the acquisition cost before the start date is not known. Movements inside the period follow FIFO, and each disposal says whether it used period-basis lots, in-period lots or both.",
-      "Swap result = USD value of what was received minus the FIFO cost basis of what was sold.",
+      "Cost basis: FIFO (oldest lots first). Opening lots are replayed from the wallet's first transaction, so each keeps its real acquisition date and cost; tokens received from outside the wallet enter at their value when received. Any opening quantity the history does not explain enters at the start-date price.",
+      "Swap result = USD value of what was received minus the cost basis of what was sold.",
+      "With history lots, part of the value at opening is gain accrued before the start: the value bridge backs it out on its own line, so it closes on the net value.",
+      "Tax summary: per calendar year (UTC), realized gains and losses on swaps split by kind and holding term (over 365 days is long), income at value when received, costs, outflows whose treatment is unknown, and a cash-out scenario at cutoff prices. No jurisdiction rule is applied. EUR amounts use the ECB daily reference rate of each event's day (the previous fixing on days without one); each lot keeps its EUR cost from its acquisition day.",
       "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
-      "Gas is reported at fair market value when paid; ETH spent on gas leaves the FIFO lots at cost.",
+      "Gas is reported at fair market value when paid; ETH spent on gas leaves the lots at cost.",
       "Staking and savings tokens (stETH, wstETH, rETH, eETH, weETH, plus the allowlisted ERC-4626 vaults) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.",
       "Valuation of staking and savings tokens: their own market quote; when it is missing or its confidence is under 0.9, underlying price x conversion rate, labelled \"Estimate from conversion rate\". In-period movements use the nearest boundary rate.",
       "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
       "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
-      "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the FIFO lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
+      "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the cost lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
       "DeFi positions (Aave V3, allowlisted ERC-4626 vaults incl. MetaMorpho, Morpho Blue markets, Uniswap v3 liquidity) are read on-chain at both blocks. The receipt (aToken, vault share, market position, LP side) is the position: its underlying is not counted again, and it maps to the underlying only in the exposure groups.",
       "Supply, withdraw, deposit and redeem are linked by the protocol's mint, burn or event in the same transaction and carry the cost basis. Interest on a supplied position is the growth backed by share evidence (aToken scaled balance x index, Morpho supply shares) and enters the lots at market value. Unmatched contract flows stay provisional.",
       "Borrowed funds are not external inflows and repayments are not external outflows: they change the liability. Debt tokens are never assets. Liabilities are valued at the underlying quote; their growth backed by the debt index or borrow shares is interest expense, the rest is a price effect. The value bridge closes on the net value (tracked assets minus tracked liabilities).",
@@ -53,8 +62,8 @@
   },
   "summary": {
     "openingUsd": "51.0684307643584385347130122460014",
-    "closingUsd": "32.3469836000227680112406693764425",
-    "changeUsd": "-18.7214471643356705234723428695589",
+    "closingUsd": "32.1091318992041178221451675",
+    "changeUsd": "-18.9592988651543207125678447460014",
     "inflowsUsd": "0",
     "outflowsUsd": "12.472525822263422943375",
     "netExternalUsd": "-12.472525822263422943375",
@@ -64,9 +73,9 @@
     "unresolvedInflowsUsd": "0",
     "transfersInUsd": "0",
     "rebaseUsd": "0",
-    "periodChangeUsd": "-6.2489213420722475800973428695589",
-    "realizedUsd": "-0.269734418172544836625",
-    "unrealizedUsd": "-5.4972234559621273617155910991725",
+    "periodChangeUsd": "-6.4867730428908977691928447460014",
+    "realizedUsd": "-0.789739739822033126625",
+    "unrealizedUsd": "-7.2533337509451476940364117061225",
     "gasUsd": "0.4738028486305411668094822663272",
     "gasEth": "0.000291244930890876",
     "swapCount": 1,
@@ -76,7 +85,7 @@
     "liabilitiesOpeningUsd": "0",
     "liabilitiesClosingUsd": "0",
     "netOpeningUsd": "51.0684307643584385347130122460014",
-    "netClosingUsd": "32.3469836000227680112406693764425",
+    "netClosingUsd": "32.1091318992041178221451675",
     "interestIncomeUsd": "0",
     "feesIncomeUsd": "0",
     "interestExpenseUsd": "0",
@@ -94,10 +103,10 @@
       "openingPrice": "1654.8389922644114",
       "openingUsd": "51.0683757987159539240475122460014",
       "closingQty": "0.022868781958393475",
-      "closingPrice": "1414.4578709394243",
-      "closingUsd": "32.3469286398471527535146693764425",
+      "closingPrice": "1404.0571553",
+      "closingUsd": "32.1090769416779054665816675",
       "deltaQty": "-0.007991244930890876",
-      "deltaUsd": "-18.7214471588688011705328428695589",
+      "deltaUsd": "-18.9592988570380484574658447460014",
       "active": true
     },
     {
@@ -107,7 +116,7 @@
       "openingPrice": "1654.8389922644114",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "1414.4578709394243",
+      "closingPrice": "1404.0571553",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -120,7 +129,7 @@
       "openingPrice": "0.9996173814505409",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.9995986506238583",
+      "closingPrice": "0.9996695063308801",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -133,10 +142,10 @@
       "openingPrice": "0.9993753179020121",
       "openingUsd": "0.0000549656424846106655",
       "closingQty": "0.000055",
-      "closingPrice": "0.9992759202774132",
-      "closingUsd": "0.000054960175615257726",
+      "closingPrice": "0.9992277493155557",
+      "closingUsd": "0.0000549575262123555635",
       "deltaQty": "0",
-      "deltaUsd": "-0.0000000054668693529395",
+      "deltaUsd": "-0.000000008116272255102",
       "active": true
     },
     {
@@ -146,7 +155,7 @@
       "openingPrice": "1.0002782679173392",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.9999424650513362",
+      "closingPrice": "1.0000936350818095",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -159,7 +168,7 @@
       "openingPrice": "1.0931826572170917",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "1.0776466935000002",
+      "closingPrice": "1.07769",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -172,7 +181,7 @@
       "openingPrice": "60061.8261231695",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "45032.78670513977",
+      "closingPrice": "45016.05225255285",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -185,7 +194,7 @@
       "openingPrice": "59983.10258256757",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "45102.62846964037",
+      "closingPrice": "44990.987554018844",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -198,7 +207,7 @@
       "openingPrice": "1.0002114919699634",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.9999125378313568",
+      "closingPrice": "1.0000070389503941",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -211,7 +220,7 @@
       "openingPrice": "0.9998090189999999",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.999269691",
+      "closingPrice": "0.9992",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -224,7 +233,7 @@
       "openingPrice": "1.000137856533027",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.9999099647933981",
+      "closingPrice": "0.9998717495837702",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -237,7 +246,7 @@
       "openingPrice": "0.9995093459999999",
       "openingUsd": "0",
       "closingQty": "0",
-      "closingPrice": "0.9995194334999999",
+      "closingPrice": "0.9995443669999999",
       "closingUsd": "0",
       "deltaQty": "0",
       "deltaUsd": "0",
@@ -246,8 +255,8 @@
   ],
   "balanceTotals": {
     "openingUsd": "51.0684307643584385347130122460014",
-    "closingUsd": "32.3469836000227680112406693764425",
-    "deltaUsd": "-18.7214471643356705234723428695589"
+    "closingUsd": "32.1091318992041178221451675",
+    "deltaUsd": "-18.9592988651543207125678447460014"
   },
   "exposures": [
     {
@@ -255,9 +264,9 @@
       "openingQty": "0.030860026889284351",
       "openingUsd": "51.0683757987159539240475122460014",
       "closingQty": "0.022868781958393475",
-      "closingUsd": "32.3469286398471527535146693764425",
+      "closingUsd": "32.1090769416779054665816675",
       "deltaQty": "-0.007991244930890876",
-      "deltaUsd": "-18.7214471588688011705328428695589"
+      "deltaUsd": "-18.9592988570380484574658447460014"
     },
     {
       "label": "BTC exposure (WBTC + cbBTC)",
@@ -273,9 +282,9 @@
       "openingQty": "0.000055",
       "openingUsd": "0.0000549656424846106655",
       "closingQty": "0.000055",
-      "closingUsd": "0.000054960175615257726",
+      "closingUsd": "0.0000549575262123555635",
       "deltaQty": "0",
-      "deltaUsd": "-0.0000000054668693529395"
+      "deltaUsd": "-0.000000008116272255102"
     },
     {
       "label": "Synthetic dollar (USDe)",
@@ -609,15 +618,22 @@
     {
       "key": "realized",
       "label": "Swap results vs. FIFO basis",
-      "usd": "-0.269734418172544836625",
+      "usd": "-0.789739739822033126625",
       "kind": "delta",
       "note": "Each swap shows whether it used period-basis or in-period lots."
     },
     {
       "key": "unrealized",
       "label": "Unrealized P&L on holdings at end",
-      "usd": "-5.4972234559621273617155910991725",
+      "usd": "-7.2533337509451476940364117061225",
       "kind": "delta"
+    },
+    {
+      "key": "openingUnrealized",
+      "label": "Less: unrealized P&L already accrued at opening",
+      "usd": "2.0579326059394029738080043447727",
+      "kind": "delta",
+      "note": "Opening value minus the history cost of the opening lots: gain from before the start date, inside the swap results and unrealized P&L above."
     },
     {
       "key": "gas",
@@ -628,9 +644,9 @@
     {
       "key": "holding",
       "label": "Price change on assets sent out or spent on gas",
-      "usd": "-0.0081606193070342149472695040592",
+      "usd": "-0.0278293094325787555299551183244",
       "kind": "delta",
-      "note": "Market value when they left the wallet minus their FIFO cost."
+      "note": "Market value when they left the wallet minus their cost basis."
     },
     {
       "key": "gap",
@@ -642,7 +658,7 @@
     {
       "key": "closing",
       "label": "Net value at cutoff (cutoff prices)",
-      "usd": "32.3469836000227680112406693764425",
+      "usd": "32.1091318992041178221451675",
       "kind": "end"
     }
   ],
@@ -671,13 +687,11 @@
       "priceText": "1 ETH = 1,620.56 USDC",
       "gasEth": "0.000120925559228625",
       "gasUsd": "0.196724022833657707865159127975",
-      "costBasisUsd": "12.74226024043596778",
-      "realizedUsd": "-0.269734418172544836625",
-      "basisSource": "period",
-      "resultLabel": "Swap result vs. period basis",
-      "basisNotes": [
-        "Historical acquisition basis unavailable"
-      ],
+      "costBasisUsd": "13.26226556208545607",
+      "realizedUsd": "-0.789739739822033126625",
+      "basisSource": "history",
+      "resultLabel": "Swap result vs. historical cost",
+      "basisNotes": [],
       "eventIds": [
         "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39:ETH:out",
         "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48:in"
@@ -763,7 +777,7 @@
       "ethPriceUsd": "1626.8192108314022",
       "priceQuoteTs": 1796067000,
       "feeUsd": "0.196724022833657707865159127975",
-      "basisSource": "period"
+      "basisSource": "history"
     },
     {
       "eventId": "0xb0c98ca4904902c2dbde8ee680c6358985786ca54bfffbd4c1339c79cdfb405d:ETH:gas",
@@ -777,7 +791,7 @@
       "ethPriceUsd": "1626.8192108314022",
       "priceQuoteTs": 1796067000,
       "feeUsd": "0.0668392379224066866048755603052",
-      "basisSource": "period"
+      "basisSource": "history"
     },
     {
       "eventId": "0x49ab8b6575612816ce06475718cadc093edfcab1ae65c1af3dde4972c5a73e13:ETH:gas",
@@ -791,7 +805,7 @@
       "ethPriceUsd": "1626.8192108314022",
       "priceQuoteTs": 1796067000,
       "feeUsd": "0.210239587874476772339447578047",
-      "basisSource": "period"
+      "basisSource": "history"
     }
   ],
   "otherTokens": [],
@@ -812,7 +826,7 @@
       "priceSource": "DefiLlama",
       "priceQuoteTs": 1796067000,
       "priceConfidence": 0.99,
-      "basisSource": "period",
+      "basisSource": "history",
       "classificationStatus": "confirmed",
       "exclusionReason": "none",
       "counterparty": "",
@@ -841,7 +855,7 @@
       "priceSource": "DefiLlama",
       "priceQuoteTs": 1796067000,
       "priceConfidence": 0.99,
-      "basisSource": "period",
+      "basisSource": "history",
       "classificationStatus": "confirmed",
       "exclusionReason": "none",
       "counterparty": "0x23617e59a5925b2a4bf75d73ff6711cd0b29de85",
@@ -899,7 +913,7 @@
       "priceSource": "DefiLlama",
       "priceQuoteTs": 1796067000,
       "priceConfidence": 0.99,
-      "basisSource": "period",
+      "basisSource": "history",
       "classificationStatus": "confirmed",
       "exclusionReason": "none",
       "counterparty": "",
@@ -928,7 +942,7 @@
       "priceSource": "DefiLlama",
       "priceQuoteTs": 1796067000,
       "priceConfidence": 0.99,
-      "basisSource": "period",
+      "basisSource": "history",
       "classificationStatus": "confirmed",
       "exclusionReason": "none",
       "counterparty": "",
@@ -993,10 +1007,10 @@
       "closing": {
         "qty": "0.000000000000000001",
         "shares": "0.000000000000000001",
-        "conversionRate": "1.251102152131274421270906758",
+        "conversionRate": "1.251102152131274421270907829",
         "underlyingQty": "0.000000000000000001",
-        "priceUsd": "1410.0944779681781",
-        "usd": "0.0000000000000014100944779681781",
+        "priceUsd": "1400.9244638208236",
+        "usd": "0.0000000000000014009244638208236",
         "valuationMethod": "market_quote"
       },
       "transferQty": "0",
@@ -1005,7 +1019,7 @@
       "rebaseEvidence": null,
       "rateChangeUnderlying": null,
       "rateChangeUsd": null,
-      "valueChangeUsd": "-0.0000000000000002437908199318217",
+      "valueChangeUsd": "-0.0000000000000002529608340791762",
       "unexplainedQty": "0",
       "movementTypes": []
     }
@@ -1013,15 +1027,314 @@
   "conversions": [],
   "positions": [],
   "liabilities": [],
+  "disposals": [
+    {
+      "eventId": "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39:ETH:gas",
+      "ts": 1796066879,
+      "hash": "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39",
+      "kind": "gas",
+      "asset": "ETH",
+      "symbol": "ETH",
+      "qty": "0.000120925559228625",
+      "acquiredTs": 1795781171,
+      "holdingDays": 3,
+      "term": "short",
+      "basisSource": "income",
+      "proceedsUsd": "0.196724022833657707865159127975",
+      "basisUsd": "0.2082788155498335643073351329875",
+      "gainUsd": "-0.0115547927161758564421760050125",
+      "fxRate": "1.0894",
+      "proceedsEur": "0.180580156814446216142059048994859555718744262897007527079126",
+      "basisEur": "0.190087446883119069368746128490919047184448297891758693072922",
+      "gainEur": "-0.009507290068672853226687079496059491465704034994751165993796"
+    },
+    {
+      "eventId": "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39:ETH:out",
+      "ts": 1796066879,
+      "hash": "0xbd5e5c4a85974e60d802e69a30893f04ad8debe5507a729a12eb072d90dcff39",
+      "kind": "swap_to_stable",
+      "asset": "ETH",
+      "symbol": "ETH",
+      "qty": "0.0077",
+      "acquiredTs": 1795781171,
+      "holdingDays": 3,
+      "term": "short",
+      "basisSource": "income",
+      "proceedsUsd": "12.472525822263422943375",
+      "basisUsd": "13.26226556208545607",
+      "gainUsd": "-0.789739739822033126625",
+      "fxRate": "1.0894",
+      "proceedsEur": "11.4489864349765218867036901046447585827060767394896273177896",
+      "basisEur": "12.1039203815692763256365793556630464543214383499132974354294",
+      "gainEur": "-0.6549339465927544389328892510182878716153616104236701176398"
+    },
+    {
+      "eventId": "0xb0c98ca4904902c2dbde8ee680c6358985786ca54bfffbd4c1339c79cdfb405d:ETH:gas",
+      "ts": 1796066927,
+      "hash": "0xb0c98ca4904902c2dbde8ee680c6358985786ca54bfffbd4c1339c79cdfb405d",
+      "kind": "gas",
+      "asset": "ETH",
+      "symbol": "ETH",
+      "qty": "0.000041085842530866",
+      "acquiredTs": 1795781171,
+      "holdingDays": 3,
+      "term": "short",
+      "basisSource": "income",
+      "proceedsUsd": "0.0668392379224066866048755603052",
+      "basisUsd": "0.0707651109722558582431193067606",
+      "gainUsd": "-0.0039258730498491716382437464554",
+      "fxRate": "1.0894",
+      "proceedsEur": "0.0613541747038798298190522859419864145401138241233706627501377",
+      "basisEur": "0.0645843852991291943443637006120288400109519028931276809345625",
+      "gainEur": "-0.0032302105952493645253114146700424254708380787697570181844248"
+    },
+    {
+      "eventId": "0x49ab8b6575612816ce06475718cadc093edfcab1ae65c1af3dde4972c5a73e13:ETH:gas",
+      "ts": 1796066927,
+      "hash": "0x49ab8b6575612816ce06475718cadc093edfcab1ae65c1af3dde4972c5a73e13",
+      "kind": "gas",
+      "asset": "ETH",
+      "symbol": "ETH",
+      "qty": "0.000129233529131385",
+      "acquiredTs": 1795781171,
+      "holdingDays": 3,
+      "term": "short",
+      "basisSource": "income",
+      "proceedsUsd": "0.210239587874476772339447578047",
+      "basisUsd": "0.2225882315410304997889829449035",
+      "gainUsd": "-0.0123486436665537274495353668565",
+      "fxRate": "1.0894",
+      "proceedsEur": "0.192986586996949488103036146545805030291903800257022214062787",
+      "basisEur": "0.203147058082532171022162037878525143743725472300812266131241",
+      "gainEur": "-0.010160471085582682919125891332720113451821672043790052068454"
+    },
+    {
+      "eventId": "0x49ab8b6575612816ce06475718cadc093edfcab1ae65c1af3dde4972c5a73e13:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48:out",
+      "ts": 1796066927,
+      "hash": "0x49ab8b6575612816ce06475718cadc093edfcab1ae65c1af3dde4972c5a73e13",
+      "kind": "contract_outflow",
+      "asset": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "symbol": "USDC",
+      "qty": "12.478275",
+      "acquiredTs": 1796066879,
+      "holdingDays": 0,
+      "term": "short",
+      "basisSource": "acquired",
+      "proceedsUsd": "12.472525822263422943375",
+      "basisUsd": "12.472525822263422943375",
+      "gainUsd": "0",
+      "fxRate": "1.0894",
+      "proceedsEur": "11.4489864349765218867036901046447585827060767394896273177896",
+      "basisEur": "11.4489864349765218867036901046447585827060767394896273177896",
+      "gainEur": "0"
+    }
+  ],
+  "income": [],
+  "tax": {
+    "method": "fifo",
+    "basisFrom": "history",
+    "years": [
+      {
+        "year": 2026,
+        "from": "2026-11-30",
+        "to": "2026-12-06",
+        "realized": {
+          "gains": {
+            "usd": "0",
+            "eur": "0"
+          },
+          "losses": {
+            "usd": "-0.789739739822033126625",
+            "eur": "-0.6549339465927544389328892510182878716153616104236701176398"
+          },
+          "net": {
+            "usd": "-0.789739739822033126625",
+            "eur": "-0.6549339465927544389328892510182878716153616104236701176398"
+          }
+        },
+        "byKind": [
+          {
+            "kind": "swap_to_stable",
+            "proceeds": {
+              "usd": "12.472525822263422943375",
+              "eur": "11.4489864349765218867036901046447585827060767394896273177896"
+            },
+            "basis": {
+              "usd": "13.26226556208545607",
+              "eur": "12.1039203815692763256365793556630464543214383499132974354294"
+            },
+            "gain": {
+              "usd": "-0.789739739822033126625",
+              "eur": "-0.6549339465927544389328892510182878716153616104236701176398"
+            },
+            "count": 1
+          },
+          {
+            "kind": "gas",
+            "proceeds": {
+              "usd": "0.4738028486305411668094822663272",
+              "eur": "0.434920918515275534064147481482651000550761887277400403892051"
+            },
+            "basis": {
+              "usd": "0.5016321580631199223394373846516",
+              "eur": "0.457818890264780434735271866981473030939125673085698640138726"
+            },
+            "gain": {
+              "usd": "-0.0278293094325787555299551183244",
+              "eur": "-0.0228979717495049006711243854988220303883637858082982362466748"
+            },
+            "count": 3
+          },
+          {
+            "kind": "contract_outflow",
+            "proceeds": {
+              "usd": "12.472525822263422943375",
+              "eur": "11.4489864349765218867036901046447585827060767394896273177896"
+            },
+            "basis": {
+              "usd": "12.472525822263422943375",
+              "eur": "11.4489864349765218867036901046447585827060767394896273177896"
+            },
+            "gain": {
+              "usd": "0",
+              "eur": "0"
+            },
+            "count": 1
+          }
+        ],
+        "byTerm": [
+          {
+            "term": "short",
+            "gain": {
+              "usd": "-0.789739739822033126625",
+              "eur": "-0.6549339465927544389328892510182878716153616104236701176398"
+            }
+          },
+          {
+            "term": "long",
+            "gain": {
+              "usd": "0",
+              "eur": "0"
+            }
+          },
+          {
+            "term": "unknown",
+            "gain": {
+              "usd": "0",
+              "eur": "0"
+            }
+          }
+        ],
+        "income": [],
+        "incomeTotal": {
+          "usd": "0",
+          "eur": "0"
+        },
+        "toClassify": {
+          "usd": "0",
+          "eur": "0"
+        },
+        "costs": {
+          "gas": {
+            "usd": "0.4738028486305411668094822663272",
+            "eur": "0.434920918515275534064147481482651000550761887277400403892051"
+          },
+          "interestExpense": {
+            "usd": "0",
+            "eur": "0"
+          }
+        },
+        "outflowsUnknown": {
+          "value": {
+            "usd": "12.472525822263422943375",
+            "eur": "11.4489864349765218867036901046447585827060767394896273177896"
+          },
+          "gainIfSale": {
+            "usd": "0",
+            "eur": "0"
+          },
+          "count": 1
+        }
+      }
+    ],
+    "cashOut": {
+      "asOfTs": 1796558478,
+      "netValue": {
+        "usd": "32.1091318992041178221451675",
+        "eur": "29.7279250987909617833026270715674474585686510508286269789834"
+      },
+      "basis": {
+        "usd": "39.3624656501492655161815792061225",
+        "eur": "35.9244918871057249795786161983542631358673192238070431952916"
+      },
+      "unrealized": {
+        "usd": "-7.2533337509451476940364117061225",
+        "eur": "-6.196566788314763196275989126786815677298668172978416216308"
+      },
+      "byTerm": [
+        {
+          "term": "short",
+          "gain": {
+            "usd": "-7.2533337509451476940364117061225",
+            "eur": "-6.196566788314763196275989126786815677298668172978416216308"
+          }
+        },
+        {
+          "term": "long",
+          "gain": {
+            "usd": "0",
+            "eur": "0"
+          }
+        },
+        {
+          "term": "unknown",
+          "gain": {
+            "usd": "0",
+            "eur": "0"
+          }
+        }
+      ],
+      "realizedPlusUnrealized": {
+        "usd": "-8.0430734907671808206614117061225",
+        "eur": "-6.8515007349075176352088783778051035489140297834020863339478"
+      }
+    },
+    "basisQuality": [
+      {
+        "source": "acquired",
+        "proceeds": {
+          "usd": "12.472525822263422943375",
+          "eur": "11.4489864349765218867036901046447585827060767394896273177896"
+        },
+        "share": "0.490680090466742192609951584994046603924008141184610115374009"
+      },
+      {
+        "source": "income",
+        "proceeds": {
+          "usd": "12.9463286708939641101844822663272",
+          "eur": "11.8839073534917974207678375861274095832568386267670277216816"
+        },
+        "share": "0.509319909533257807390048415005953396075991858815389884625991"
+      }
+    ],
+    "rateChanges": {
+      "usd": "0",
+      "eur": "0"
+    },
+    "notes": [
+      "Figures for a tax consultant, not tax advice: no jurisdiction rule is applied. Each line can be included or excluded under local rules.",
+      "Core scope: gains on other tokens are not included. Use All priced tokens for the complete tax view."
+    ]
+  },
   "coverage": [
     {
       "key": "period",
       "label": "Requested period covered",
       "status": "partial",
-      "detail": "Partial period, data to 2026-12-06T11:05:50Z",
+      "detail": "Partial period, data to 2026-12-06T12:01:18Z",
       "count": null,
       "messages": [
-        "Partial period: the end date is today, so data runs to 2026-12-06 11:05 UTC (block 26570744)."
+        "Partial period: the end date is today, so data runs to 2026-12-06 12:01 UTC (block 26571020)."
       ]
     },
     {
@@ -1101,10 +1414,36 @@
       "messages": []
     },
     {
+      "key": "intent_orders",
+      "label": "Intent orders (CoW Swap, UniswapX, 1inch Fusion)",
+      "status": "complete",
+      "detail": "No intent orders to link",
+      "count": 0,
+      "messages": []
+    },
+    {
+      "key": "basis_history",
+      "label": "Cost basis from the full wallet history",
+      "status": "partial",
+      "detail": "Replayed 2021-05-23 to 2026-11-29: 1452 transactions, 11 of 12 assets reconcile",
+      "count": 1452,
+      "messages": [
+        "Some assets do not reconcile in the history before the start: their opening lots are topped up or trimmed to the on-chain balance, and the top-up uses the start-date price."
+      ]
+    },
+    {
+      "key": "fx_rates",
+      "label": "EUR/USD reference rates (ECB)",
+      "status": "complete",
+      "detail": "1428 daily fixings loaded",
+      "count": 1428,
+      "messages": []
+    },
+    {
       "key": "prices",
       "label": "USD prices",
       "status": "complete",
-      "detail": "All 10 needed prices found",
+      "detail": "All 8 needed prices found",
       "count": 0,
       "messages": []
     },

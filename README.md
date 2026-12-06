@@ -13,7 +13,9 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 - **Page one statuses**: quantities reconciled, items that need classification, data coverage.
 - **Open questions**: review items largest first, each with the question to answer.
 - **Value bridge**: external flows (inflows split by evidence) separated from the period value change.
-- **Swaps** with venue, FIFO cost basis and a result labeled by basis (period or in-period).
+- **Tax summary** per calendar year, in USD and EUR (ECB rate): realized gains and losses split by kind and holding period, income, costs, outflows with unknown treatment, and what a full cash-out at cutoff would realize. Legislation-neutral, for a tax consultant.
+- **Cost basis** replayed from the wallet's full history, with FIFO, LIFO or average cost.
+- **Swaps** with venue, cost basis and a result labeled by basis. Intent swaps too: CoW Swap (including ETH orders filled later), UniswapX and 1inch Fusion.
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
 - **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
 - **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence, rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.
@@ -50,7 +52,7 @@ The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter
 
 Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
 
-CSV bundle (schema v5), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+CSV bundle (schema v6), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
 
 | File | One row per |
 |---|---|
@@ -59,17 +61,14 @@ CSV bundle (schema v5), one grain per file. USD is kept at full precision; signe
 | `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas, rebase or rate>`), `movement_type`, valuation method, price source and time, basis source, classification status, exclusion reason |
 | `staking.csv`, `conversions.csv` | staking or savings token (facts at both blocks), linked conversion (both event ids) |
 | `positions.csv`, `liabilities.csv` | DeFi position per block (opening, closing), liability (borrowed, repaid, interest, price effect) |
+| `tax_summary.csv`, `disposals.csv`, `income.csv` | figure per year (USD, EUR), lot slice disposed (dates, holding period, proceeds, cost, gain), income event |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
 | `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
 | `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
 
-Changed in schema v5: `positions.csv` and `liabilities.csv`; tracked liabilities, net value, interest and fees in `summary.csv`; `income`, `borrow_net` and `rebalance` in `rollforward.csv`; movement types interest, fees, borrow, repay and rebalance; a `positions_checked` coverage check per protocol (with `subject` in the manifest).
+Changed in schema v6: `tax_summary.csv`, `disposals.csv` and `income.csv`; cost method, cost basis source and EUR totals in `summary.csv`; `fifo_cost_usd` renamed `cost_basis_usd` in `transfers.csv`; `basis_history`, `fx_rates` and `intent_orders` coverage checks.
 
-Changed in schema v4: `staking.csv` and `conversions.csv`; `movement_type` (transfer, rebase, conversion, rate_change), `valuation_method`, `conversion_rate` and `underlying_qty` in `ledger.csv` and `balances.csv`; staking rows in `balances.csv` with `group` and `counted_in_totals`; `wrap_unwrap` renamed `wrap_convert`; a `conversion_rates` coverage check.
-
-Changed in schema v3: `asset_id` column (CAIP-19, for example `eip155:1/erc20:0x...`), `chain_id` and `tracked_assets_opening_usd` / `tracked_assets_cutoff_usd` in the summary, quantities and the new `unsupported` reason in `unpriced_tokens.csv`, a `token_discovery` coverage check.
-
-Changed in schema v2: snake_case headers, `report_id` column, totals moved from `balances.csv` to `summary.csv`, exposures in their own file, `warnings.txt` replaced by coverage checks in the manifest, new `fees.csv`.
+Earlier schemas: v5 positions and liabilities, v4 staking and conversions, v3 asset ids (CAIP-19), v2 report ids and one grain per file.
 
 ## Configuration
 
@@ -88,7 +87,7 @@ All settings live in `config.env`, which is git-ignored: never commit it. Real e
 
 The app saves API responses for past data in `.cache/` (project folder, git-ignored). Running the same wallet and period again is then much faster and uses fewer Etherscan calls.
 
-- **Cached:** Etherscan transaction lists and date-to-block lookups when the end date is more than one hour in the past, and DefiLlama prices older than one day. This data no longer changes.
+- **Cached:** Etherscan transaction lists and date-to-block lookups when the end date is more than one hour in the past, DefiLlama prices older than one day, ECB rates, transaction receipts and the cost basis history (closing lots per wallet, scope and method). This data no longer changes.
 - **Never cached:** balances from the archive node (read fresh for every report) and anything from the last hour.
 - **Clear it:** delete the folder with `rm -rf .cache`. It is rebuilt by the next report.
 - **Turn it off:** set `DISABLE_CACHE=1` in `config.env` and restart the app. Nothing is read from or written to the cache.
@@ -99,11 +98,12 @@ The app saves API responses for past data in `.cache/` (project folder, git-igno
 1. Dates are UTC: start at 00:00:00, end at 23:59:59. Each maps to the last block before it.
 2. Balances at both blocks come from the archive node, with the conversion rate of staking and savings tokens; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama, per contract, so a stablecoin depeg shows up. With all priced tokens, tokens are discovered from the full transfer history; an incomplete history is shown as a coverage gap.
 3. Each transaction is classified from the wallet's net change per asset: swap, wrap, conversion, transfer, contract flow, staking withdrawal, failed.
-4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH and linked conversions (for example stETH to wstETH) are not disposals: the lots carry over.
-5. Staking and savings tokens use their market quote; if it is missing or unreliable, the underlying price times the rate, labeled "Estimate from conversion rate".
-6. DeFi positions are linked by the protocol's mint, burn or event in the same transaction. Aave and Morpho positions are valued at the underlying quote; interest counts only when the index or shares back it. Borrowed funds change the liability, not the external flows.
-7. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
-8. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
+4. Cost basis: the engine replays the wallet from its first transaction to the day before the start, so opening lots keep their real cost and date; a quantity the history cannot explain uses the start-date price. Then FIFO, LIFO or average cost. Wrapping ETH into WETH and linked conversions (for example stETH to wstETH) are not disposals: the lots carry over.
+5. EUR amounts use the ECB reference rate of each day (the previous fixing on weekends); each lot keeps its EUR cost from its purchase day.
+6. Staking and savings tokens use their market quote; if it is missing or unreliable, the underlying price times the rate, labeled "Estimate from conversion rate".
+7. DeFi positions are linked by the protocol's mint, burn or event in the same transaction. Aave and Morpho positions are valued at the underlying quote; interest counts only when the index or shares back it. Borrowed funds change the liability, not the external flows.
+8. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
+9. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
 
 ```
 Net value = Value of tracked assets - Tracked liabilities
@@ -121,7 +121,8 @@ pnpm test
 ## Limits
 
 - Ethereum mainnet only, one wallet at a time (transfers between your own wallets show as external flows).
-- No cost basis before the start date: opening balances use the start-date price (period basis), and swaps that use them say so. No NFTs.
-- FIFO only, USD only. Staking withdrawals are split by amount; the validator's status is not checked.
+- Tax summary: calendar years in UTC, no country rules and no tax amounts. Transfers to an exchange or to your own wallets are not sales the app can see (listed apart with the gain they would carry). Coins received from outside cost their value at receipt.
+- Cost basis history: up to 20,000 rows per list; beyond it, opening balances use the start-date price. No NFTs.
+- Staking withdrawals are split by amount; the validator's status is not checked.
 - Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a deposit through a router and an sUSDe cooldown (burn, then unstake from the silo) stay swaps or contract flows.
 - Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. A position NFT held by a staking or lending contract is listed as unsupported custody, not counted. Up to 40 Uniswap v3 positions per report.

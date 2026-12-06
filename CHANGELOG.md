@@ -43,6 +43,12 @@ All notable changes to this project are documented in this file. One version per
 - Online docs page with search (`/` or Cmd/Ctrl+K) and table of contents, opened in a new tab from the help icon.
 - Calendar date picker with month and year views, range highlight and keyboard support.
 - Light and dark mode, footer with version and author link, unit tests.
+- Tax summary, first in the report and on page two of the PDF: realized gains and losses per calendar year by kind and holding period, income, costs, outflows with unknown treatment, cash-out at cutoff and cost basis sources, in USD and EUR.
+- Cost basis replayed from the wallet's full history (cached), with FIFO, LIFO or average cost in the form; `basis_history` coverage check.
+- EUR at the daily ECB reference rate, each lot keeping its EUR cost from its purchase day; `fx_rates` coverage check.
+- `tax_summary.csv`, `disposals.csv` (one row per lot slice) and `income.csv` (CSV schema v6).
+- CoW Swap ETH orders linked from placement to fill or refund and booked as one swap; `intent_orders` coverage check.
+- UniswapX, 1inch Fusion and CoW Swap EthFlow venues; solver fills note that the wallet paid no gas.
 
 ### Changed
 
@@ -64,6 +70,9 @@ All notable changes to this project are documented in this file. One version per
 - sUSDS and sUSDe moved under the ERC-4626 vault allowlist, with sDAI added.
 - Roll-forward gets a "Lending / LP" column (interest, fees, borrow net, rebalance; split in the CSV).
 - Tiny quantities in the PDF use exponent form so they fit their column.
+- "FIFO cost" wording replaced by the chosen cost basis method; `fifo_cost_usd` renamed `cost_basis_usd` in `transfers.csv`.
+- Value bridge adds the unrealized P&L already accrued at opening when history lots are used.
+- README schema history condensed.
 
 ### Fixed
 
@@ -87,3 +96,5 @@ All notable changes to this project are documented in this file. One version per
 - A stETH balance change without share evidence is no longer booked as yield: it stays an unreconciled difference with an open question.
 - Aave and Morpho deposits, withdrawals, borrows and repays are no longer swaps or provisional contract flows.
 - Debt tokens of unverified lending markets are excluded as unsupported instead of counted as assets.
+- Internal ETH in a transaction sent by a solver now sorts in its block.
+- Cancelled CoW Swap ETH orders return their ETH instead of showing a contract outflow and an inflow.

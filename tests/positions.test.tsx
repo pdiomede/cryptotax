@@ -587,8 +587,8 @@ describe("exports with positions and liabilities", () => {
     ],
   });
 
-  it("is schema 5 with positions.csv and liabilities.csv in the manifest", () => {
-    expect(r.meta.schemaVersion).toBe(5);
+  it("is schema 6 with positions.csv and liabilities.csv in the manifest", () => {
+    expect(r.meta.schemaVersion).toBe(6);
     const files = zipFiles(r);
     const manifest = JSON.parse(files[`${fileBase(r)}_manifest.json`]);
     const roles = Object.fromEntries((manifest.files as { file: string; role: string }[]).map((x) => [x.file.replace(`${fileBase(r)}_`, ""), x.role]));

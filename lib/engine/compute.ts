@@ -1,10 +1,11 @@
 import { LST_ASSETS, STAKING_BY_KEY, UNDERLYING_VALUED, kindOf, type Registry, type StakingAsset } from "@/lib/config/staking";
 import { CORE_ASSETS, ETH_KEY, EXPOSURE_GROUPS, STABLE_SYMBOLS, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { D, type Dec, ZERO, fromRaw, str, sum } from "@/lib/decimal";
-import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, ESTIMATE_LABEL, INTEREST_LABEL, NET_CLOSING_LABEL, NET_OPENING_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
+import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, COST_METHOD_LABEL, ESTIMATE_LABEL, INTEREST_LABEL, NET_CLOSING_LABEL, NET_OPENING_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
 import { fmtDate, fmtDateIso, fmtQty, shortAddr } from "@/lib/format";
 import { SCHEMA_VERSION, computeReportId } from "@/lib/snapshot";
-import { type ConsumeResult, LotBook } from "./lots";
+import { type ConsumeResult, type Lot, LotBook } from "./lots";
+import { buildTaxSummary, holdingTerm, type ClosingLot } from "./tax";
 import { explainDifference, perTokenRate, type StakingRates } from "./staking";
 import type {
   AssetInfo,
@@ -34,6 +35,12 @@ import type {
   RollRow,
   Scope,
   SwapLeg,
+  Leg,
+  CostMethod,
+  DisposalKind,
+  DisposalRow,
+  IncomeKind,
+  IncomeRow,
   StakingFacts,
   StakingRow,
   SwapRow,
@@ -62,7 +69,7 @@ export interface PriceBook {
 }
 
 export interface ComputeInput {
-  meta: Omit<ReportMeta, "method" | "sources" | "scope" | "reportId" | "schemaVersion" | "currency" | "partial" | "requestedEndTs" | "startBlockHash" | "endBlockHash"> &
+  meta: Omit<ReportMeta, "method" | "sources" | "scope" | "reportId" | "schemaVersion" | "currency" | "partial" | "requestedEndTs" | "startBlockHash" | "endBlockHash" | "costMethod" | "basisFrom" | "fx"> &
     Partial<Pick<ReportMeta, "requestedEndTs" | "startBlockHash" | "endBlockHash">>;
   scope: Scope;
   /** Every priced asset (core + priced tokens), by key. */
@@ -85,6 +92,14 @@ export interface ComputeInput {
   liabilities?: { assets: Map<string, AssetInfo>; opening: Record<string, bigint>; closing: Record<string, bigint> };
   /** Extra facts per position key and boundary: status (custody, failed read) and Uniswap collectible amounts. */
   positionStatus?: Map<string, { opening: PositionExtra; closing: PositionExtra }>;
+  /** Cost basis method (default FIFO). */
+  costMethod?: CostMethod;
+  /** USD per EUR (ECB reference rate) of a timestamp's day; absent or null when unavailable. */
+  fx?: (ts: number) => Dec | null;
+  /** Lots at the start block replayed from the wallet's full history (real acquisition cost and date). */
+  openingLots?: Map<string, Lot[]>;
+  /** Filled with the closing lot book, so a later period can start from it. */
+  captureLots?: { lots?: Map<string, Lot[]> };
 }
 
 export interface PositionExtra {
@@ -121,7 +136,14 @@ const FULL_WITHDRAWAL_ETH = new D(32);
 
 export const eventId = (hash: string, asset: string, role: Role) => `${hash || "period"}:${asset}:${role}`;
 
-export function methodNotes(scope: Scope): string[] {
+const METHOD_TEXT: Record<CostMethod, string> = {
+  fifo: "FIFO (oldest lots first)",
+  lifo: "LIFO (newest lots first)",
+  average: "average cost (every lot of an asset at the pooled unit cost)",
+};
+
+export function methodNotes(scope: Scope, opts: { costMethod?: CostMethod; basisFrom?: "history" | "period"; fx?: boolean } = {}): string[] {
+  const m = opts.costMethod ?? "fifo";
   return [
     "Period boundaries are in UTC: the start date begins at 00:00:00 and the end date ends at 23:59:59. A period that ends today stops at the effective cutoff shown in the header (partial period).",
     "Opening and closing balances are read from an archive node at the last block before each boundary, so they are exact on-chain values, not reconstructed.",
@@ -132,15 +154,19 @@ export function methodNotes(scope: Scope): string[] {
     "Every balance change in between is grouped by transaction and classified from the wallet's net change per asset (gas excluded).",
     "External flows (transfers in and out, contract inflows and outflows, staking withdrawals) are separated from the period value change, so deposits never count as gains.",
     "Inflows are split by evidence: staking withdrawals under 32 ETH are partial withdrawals (likely staking rewards), 32 ETH or more is a full withdrawal (returned principal). The validator's status is not checked. Other contract inflows stay unresolved until reviewed.",
-    "Cost basis: opening balances enter FIFO as period-basis lots at the start-date price, because the acquisition cost before the start date is not known. Movements inside the period follow FIFO, and each disposal says whether it used period-basis lots, in-period lots or both.",
-    "Swap result = USD value of what was received minus the FIFO cost basis of what was sold.",
+    opts.basisFrom === "history"
+      ? `Cost basis: ${METHOD_TEXT[m]}. Opening lots are replayed from the wallet's first transaction, so each keeps its real acquisition date and cost; tokens received from outside the wallet enter at their value when received. Any opening quantity the history does not explain enters at the start-date price.`
+      : `Cost basis: ${METHOD_TEXT[m]}. Opening balances enter as period-basis lots at the start-date price, because the acquisition cost before the start date is not known. Each disposal says whether it used period-basis lots, in-period lots or both.`,
+    "Swap result = USD value of what was received minus the cost basis of what was sold.",
+    ...(opts.basisFrom === "history" ? ["With history lots, part of the value at opening is gain accrued before the start: the value bridge backs it out on its own line, so it closes on the net value."] : []),
+    `Tax summary: per calendar year (UTC), realized gains and losses on swaps split by kind and holding term (over 365 days is long), income at value when received, costs, outflows whose treatment is unknown, and a cash-out scenario at cutoff prices. No jurisdiction rule is applied.${opts.fx ? " EUR amounts use the ECB daily reference rate of each event's day (the previous fixing on days without one); each lot keeps its EUR cost from its acquisition day." : ""}`,
     "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
-    "Gas is reported at fair market value when paid; ETH spent on gas leaves the FIFO lots at cost.",
+    "Gas is reported at fair market value when paid; ETH spent on gas leaves the lots at cost.",
     `Staking and savings tokens (${LST_ASSETS.map((x) => x.symbol).join(", ")}, plus the allowlisted ERC-4626 vaults) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.`,
     `Valuation of staking and savings tokens: their own market quote; when it is missing or its confidence is under 0.9, underlying price x conversion rate, labelled "${ESTIMATE_LABEL}". In-period movements use the nearest boundary rate.`,
     "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
     "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
-    "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the FIFO lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
+    "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the cost lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
     "DeFi positions (Aave V3, allowlisted ERC-4626 vaults incl. MetaMorpho, Morpho Blue markets, Uniswap v3 liquidity) are read on-chain at both blocks. The receipt (aToken, vault share, market position, LP side) is the position: its underlying is not counted again, and it maps to the underlying only in the exposure groups.",
     "Supply, withdraw, deposit and redeem are linked by the protocol's mint, burn or event in the same transaction and carry the cost basis. Interest on a supplied position is the growth backed by share evidence (aToken scaled balance x index, Morpho supply shares) and enters the lots at market value. Unmatched contract flows stay provisional.",
     "Borrowed funds are not external inflows and repayments are not external outflows: they change the liability. Debt tokens are never assets. Liabilities are valued at the underlying quote; their growth backed by the debt index or borrow shares is interest expense, the rest is a price effect. The value bridge closes on the net value (tracked assets minus tracked liabilities).",
@@ -152,6 +178,9 @@ export function methodNotes(scope: Scope): string[] {
   ];
 }
 
+export const FX_SOURCE = "ECB euro foreign exchange reference rates";
+const FX_SOURCE_LINE = "European Central Bank data API: daily EUR/USD reference rate (tax figures in EUR)";
+
 export const SOURCES = [
   "Etherscan V2 API: transactions, internal transactions, token transfers (the full history in the all-tokens scope), beacon withdrawals, date to block",
   "Ethereum archive node (Alchemy): balances and block hashes at the start and end blocks, counterparty code checks",
@@ -159,12 +188,11 @@ export const SOURCES = [
 ];
 
 /** Which kind of lots a disposal used, ignoring any shortfall. */
-function sliceSource(results: ConsumeResult[], startTs: number): "period" | "in-period" | "mixed" | null {
+function sliceSource(results: ConsumeResult[], startTs: number): "period" | "history" | "in-period" | "mixed" | null {
   const slices = results.flatMap((r) => r.slices);
   if (slices.length === 0) return null;
-  const period = slices.some((s) => s.acquiredTs === startTs);
-  const inPeriod = slices.some((s) => s.acquiredTs !== startTs);
-  return period && inPeriod ? "mixed" : period ? "period" : "in-period";
+  const kinds = new Set(slices.map((s) => (s.source === "period" ? "period" : s.acquiredTs < startTs ? "history" : "in-period")));
+  return kinds.size > 1 ? "mixed" : ([...kinds][0] as "period" | "history" | "in-period");
 }
 
 function basisSource(results: ConsumeResult[], startTs: number): BasisSource | null {
@@ -208,18 +236,38 @@ export function computeReport(input: ComputeInput): Report {
     .sort((a, b) => info(a).symbol.localeCompare(info(b).symbol));
   const scopeKeys = [...coreKeys, ...otherKeys].filter(inScope);
 
-  const book = new LotBook();
+  const costMethod: CostMethod = input.costMethod ?? "fifo";
+  const fxOf = (ts: number) => input.fx?.(ts) ?? null;
+  const book = new LotBook(costMethod, input.fx);
+  /** ETH lots held by open intent orders (CoW Swap ETH orders), keyed by order uid. */
+  const pendingOrders = new LotBook("fifo", input.fx);
   const P0 = (k: string) => quoteOf(k, startTs)?.price ?? null;
   const P1 = (k: string) => quoteOf(k, endTs)?.price ?? null;
   const priceNotes: string[] = [];
 
+  // Opening lots: the full-history lots when available (real cost and date), topped up at the
+  // start-date price for any quantity the history does not explain, trimmed if it explains more.
+  let openingBasis = ZERO;
+  let historyLotsUsed = false;
   for (const k of scopeKeys) {
     const q0 = qty(k, input.opening[k] ?? BigInt(0));
-    if (q0.gt(0)) {
+    const hist = input.openingLots?.get(k) ?? [];
+    let have = ZERO;
+    if (hist.length > 0 && q0.gt(0)) {
+      book.addSlices(k, hist);
+      have = book.position(k).qty;
+      historyLotsUsed = true;
+      if (have.gt(q0)) {
+        book.consume(k, have.sub(q0));
+        have = q0;
+      }
+    }
+    if (q0.gt(have)) {
       const p0 = need(k, startTs)?.price ?? null;
-      book.add(k, q0, p0 ?? ZERO, startTs);
+      book.add(k, q0.sub(have), p0 ?? ZERO, startTs, "period");
       if (!p0) priceNotes.push(`No start-date price for ${info(k).symbol}: its opening value shows n/a and counts as 0 in totals.`);
     }
+    openingBasis = openingBasis.add(book.position(k).basis);
     const q1 = qty(k, input.closing[k] ?? BigInt(0));
     if (q1.gt(0) && !need(k, endTs)) priceNotes.push(`No end-date price for ${info(k).symbol}: its closing value shows n/a and counts as 0 in totals.`);
   }
@@ -346,6 +394,58 @@ export function computeReport(input: ComputeInput): Report {
   };
   const legRole = (delta: bigint) => (delta < BigInt(0) ? "out" : "in");
 
+  // ---------- Tax rows: every lot slice that leaves the lots, and income when received ----------
+  const disposals: DisposalRow[] = [];
+  const incomeRows: IncomeRow[] = [];
+  const eur = (usd: Dec | null, ts: number) => {
+    const r = fxOf(ts);
+    return usd !== null && r && r.gt(0) ? usd.div(r) : null;
+  };
+  const isStable = (k: string) => STABLE_SYMBOLS.has(info(k).symbol);
+  const swapKind = (sold: string, bought: string[]): DisposalKind =>
+    bought.length > 0 && bought.every(isStable) ? "swap_to_stable" : isStable(sold) ? "stable_to_crypto" : "swap_to_crypto";
+  /** One row per lot slice taken by a disposal; proceeds split by quantity. A shortfall is a slice with unknown basis. */
+  const dispose = (g: { hash: string; ts: number }, kind: DisposalKind, asset: string, c: ConsumeResult, proceedsUsd: Dec | null, evId: string) => {
+    const pieces: Lot[] = [...c.slices, ...(c.shortfall.gt(0) ? [{ qty: c.shortfall, unitCost: ZERO, acquiredTs: 0, source: "unknown" as const, unitCostEur: ZERO }] : [])];
+    const total = pieces.reduce((acc, x) => acc.add(x.qty), ZERO);
+    if (total.isZero()) return;
+    const rate = fxOf(g.ts);
+    for (const x of pieces) {
+      const source = x.source ?? "acquired";
+      const proceeds = proceedsUsd ? proceedsUsd.mul(x.qty).div(total) : null;
+      const basis = x.qty.mul(x.unitCost);
+      const basisEur = x.unitCostEur != null ? x.qty.mul(x.unitCostEur) : null;
+      const proceedsEur = eur(proceeds, g.ts);
+      const { days, term } = holdingTerm(source === "unknown" ? null : x.acquiredTs, g.ts, source);
+      disposals.push({
+        eventId: evId,
+        ts: g.ts,
+        hash: g.hash,
+        kind,
+        asset,
+        symbol: info(asset).symbol,
+        qty: str(x.qty),
+        acquiredTs: term === "unknown" ? null : x.acquiredTs,
+        holdingDays: days,
+        term,
+        basisSource: source,
+        proceedsUsd: proceeds ? str(proceeds) : null,
+        basisUsd: str(basis),
+        gainUsd: proceeds ? str(proceeds.sub(basis)) : null,
+        fxRate: rate ? str(rate) : null,
+        proceedsEur: proceedsEur ? str(proceedsEur) : null,
+        basisEur: basisEur ? str(basisEur) : null,
+        gainEur: proceedsEur && basisEur ? str(proceedsEur.sub(basisEur)) : null,
+      });
+    }
+  };
+  const addIncome = (g: { hash: string; ts: number }, kind: IncomeKind, asset: string, q: Dec, usd: Dec | null, evId: string) => {
+    if (q.isZero()) return;
+    const rate = fxOf(g.ts);
+    const e = eur(usd, g.ts);
+    incomeRows.push({ eventId: evId, ts: g.ts, hash: g.hash, kind, asset, symbol: info(asset).symbol, qty: str(q), usd: usd ? str(usd) : null, fxRate: rate ? str(rate) : null, eur: e ? str(e) : null });
+  };
+
   // ---------- Position bookings: income, linked conversions, borrows, repays, rebalances ----------
   const usedIds = new Set<string>();
   /** Event id unique within the report (two links can touch the same asset in one transaction). */
@@ -381,7 +481,8 @@ export function computeReport(input: ComputeInput): Report {
     ledger.push(row);
     if (!inScope(k)) return;
     rollOf(k).income += raw;
-    if (raw > BigInt(0)) book.add(k, q, quote?.price ?? ZERO, g.ts);
+    addIncome(g, mt === "fees" ? "lp_fees" : "interest", k, q, quote ? v : null, row.eventId);
+    if (raw > BigInt(0)) book.add(k, q, quote?.price ?? ZERO, g.ts, "income");
     else {
       const c = book.consume(k, q.neg());
       holding = holding.add(v.neg().sub(c.basis));
@@ -429,10 +530,10 @@ export function computeReport(input: ComputeInput): Report {
       const c = book.consume(src, srcQ);
       book.addSlices(
         dst,
-        c.slices.map((x) => ({ qty: x.qty.mul(ratio), unitCost: x.unitCost.div(ratio), acquiredTs: x.acquiredTs })),
+        c.slices.map((x) => ({ ...x, qty: x.qty.mul(ratio), unitCost: x.unitCost.div(ratio), unitCostEur: x.unitCostEur != null ? x.unitCostEur.div(ratio) : x.unitCostEur })),
       );
       if (c.shortfall.gt(0)) {
-        book.add(dst, c.shortfall.mul(ratio), ZERO, g.ts);
+        book.add(dst, c.shortfall.mul(ratio), ZERO, g.ts, "unknown");
         // A few wei short is share rounding, not a missing lot.
         if (c.shortfall.gt(DUST)) flags.push(FLAG.shortfall);
       }
@@ -444,6 +545,7 @@ export function computeReport(input: ComputeInput): Report {
       booking = "scope_flow";
       const c = book.consume(src, srcQ);
       const v = value ?? ZERO;
+      dispose(g, "conversion_out_of_scope", src, c, value, `${g.hash}:${src}:out`);
       holding = holding.add(v.sub(c.basis));
       scopeSwaps = scopeSwaps.sub(v);
       basis = c.basis;
@@ -501,6 +603,7 @@ export function computeReport(input: ComputeInput): Report {
     const quote = quoteOf(k, g.ts);
     r.interest += raw;
     r.interestUsd = r.interestUsd.add(quote ? q.mul(quote.price) : ZERO);
+    if (inScope(k)) addIncome(g, "interest_expense", k, q, quote ? q.mul(quote.price) : null, eventId(g.hash, k, "interest"));
     ledger.push(withId(ledgerRow(g, { asset: k, symbol: info(k).symbol, q, quote, priced: true, counterparty: "", role: "interest", label: INTEREST_LABEL[kindOf(registry.get(k)!) as keyof typeof INTEREST_LABEL] ?? "Interest on borrowed position", movementType: "interest" }), "interest"));
   };
 
@@ -522,6 +625,7 @@ export function computeReport(input: ComputeInput): Report {
       } else {
         const c = book.consume(a, q);
         basis = basisSource([c], startTs);
+        dispose(g, "repay", a, c, quote ? v : null, eventId(g.hash, a, "out"));
         holding = holding.add(v.sub(c.basis));
         if (c.shortfall.gt(DUST)) flags.push(FLAG.shortfall);
         rollOf(a).borrowNet -= lk.assetQty;
@@ -647,6 +751,7 @@ export function computeReport(input: ComputeInput): Report {
       gasFmv = gasFmv.add(gasUsd);
       gasEthTotal = gasEthTotal.add(gasEth);
       holding = holding.add(gasUsd.sub(c.basis));
+      dispose(g, "gas", ETH_KEY, c, q ? gasUsd : null, eventId(g.hash, ETH_KEY, "gas"));
       if (c.shortfall.gt(0)) extra.push(FLAG.shortfall);
       const label = GAS_GROUP_LABEL[g.category];
       const e = gasByGroup.get(label) ?? { count: 0, eth: ZERO, usd: ZERO };
@@ -703,7 +808,9 @@ export function computeReport(input: ComputeInput): Report {
 
     switch (g.category) {
       case "SWAP": {
-        const outs = g.legs.filter((l) => l.delta < BigInt(0));
+        // A CoW Swap ETH order fill sells the ETH that left the wallet when the order was placed.
+        const orderOut: Leg[] = g.intent?.kind === "fill" ? [{ asset: ETH_KEY, delta: -g.intent.ethRaw, counterparty: "" }] : [];
+        const outs = [...orderOut, ...g.legs.filter((l) => l.delta < BigInt(0))];
         const ins = g.legs.filter((l) => l.delta > BigInt(0));
         const outQ = outs.map((l) => qty(l.asset, abs(l.delta)));
         const inQ = ins.map((l) => qty(l.asset, l.delta));
@@ -724,9 +831,10 @@ export function computeReport(input: ComputeInput): Report {
           extra.push(FLAG.priceMissing);
         }
 
-        const touchesScope = g.legs.some((l) => inScope(l.asset));
+        const swapLegs = [...orderOut, ...g.legs];
+        const touchesScope = swapLegs.some((l) => inScope(l.asset));
         if (!touchesScope) extra.push("No asset in the report scope: listed for completeness, not in totals");
-        else if (g.legs.some((l) => !inScope(l.asset))) {
+        else if (swapLegs.some((l) => !inScope(l.asset))) {
           extra.push("Other leg is outside the core scope: its value moves in or out of scope");
         }
 
@@ -741,13 +849,23 @@ export function computeReport(input: ComputeInput): Report {
           const share = sumOut && sumOut.gt(0) ? outV[i]!.div(sumOut) : new D(1).div(outs.length);
           if (inScope(l.asset)) {
             anyScopeOut = true;
-            const c = book.consume(l.asset, outQ[i]);
+            const fromOrder = orderOut.includes(l);
+            // The order's ETH left the lots (and the roll-forward) when the order was placed.
+            const c = fromOrder ? pendingOrders.consume(g.intent!.uid, outQ[i]) : book.consume(l.asset, outQ[i]);
             consumed.push(c);
+            dispose(
+              g,
+              swapKind(l.asset, ins.map((x) => x.asset)),
+              l.asset,
+              c,
+              sumIn || sumOut ? proceeds.mul(share) : null,
+              fromOrder ? eventId(g.intent!.placeHash, ETH_KEY, "out") : eventId(g.hash, l.asset, "out"),
+            );
             legBasis.set(l.asset, basisSource([c], startTs));
             basisScope = basisScope.add(c.basis);
             proceedsScopeOut = proceedsScopeOut.add(proceeds.mul(share));
             if (c.shortfall.gt(0)) extra.push(FLAG.shortfall);
-            rollOf(l.asset).swapOut += l.delta;
+            if (!fromOrder) rollOf(l.asset).swapOut += l.delta;
           }
           sold.push({ asset: l.asset, symbol: info(l.asset).symbol, qty: str(outQ[i]), usd: outV[i] ? str(outV[i]!) : null });
         });
@@ -787,9 +905,14 @@ export function computeReport(input: ComputeInput): Report {
         const basisNotes: string[] = [];
         if (slices === "period" || slices === "mixed") basisNotes.push(BASIS_NOTE.historical);
         if (consumed.some((c) => c.shortfall.gt(0))) basisNotes.push(BASIS_NOTE.shortfall);
-        const eventIds = g.legs.map((l) => eventId(g.hash, l.asset, legRole(l.delta)));
+        const eventIds = [
+          ...(g.intent?.kind === "fill" ? [eventId(g.intent.placeHash, ETH_KEY, "out")] : []),
+          ...g.legs.map((l) => eventId(g.hash, l.asset, legRole(l.delta))),
+        ];
 
-        const flags = [...g.flags, ...extra];
+        // A solver or filler sent the transaction: the wallet paid no gas for it.
+        const solverPaid = !g.meta || g.meta.from !== input.meta.wallet.toLowerCase();
+        const flags = [...g.flags, ...extra, ...(solverPaid && g.intent?.kind !== "fill" ? [FLAG.solverPaid] : [])];
         swaps.push({
           ts: g.ts,
           hash: g.hash,
@@ -852,7 +975,7 @@ export function computeReport(input: ComputeInput): Report {
         const c = book.consume(src.asset, q);
         book.addSlices(dst.asset, c.slices);
         if (c.shortfall.gt(0)) {
-          book.add(dst.asset, c.shortfall, ZERO, g.ts);
+          book.add(dst.asset, c.shortfall, ZERO, g.ts, "unknown");
           extra.push(FLAG.shortfall);
         }
         rollOf(src.asset).wrapNet += src.delta;
@@ -878,6 +1001,33 @@ export function computeReport(input: ComputeInput): Report {
         break;
       }
 
+      case "ORDER": {
+        // CoW Swap ETH order: the ETH waits in the order (not a disposal, not an external flow)
+        // until a solver fills it (a swap at the fill) or the order expires (the lots come back).
+        const it = g.intent!;
+        for (const l of g.legs) {
+          const q = qty(l.asset, abs(l.delta));
+          let basis: BasisSource | null = null;
+          if (it.kind === "place") {
+            const c = book.consume(l.asset, q);
+            pendingOrders.addSlices(it.uid, c.slices);
+            if (c.shortfall.gt(0)) {
+              pendingOrders.add(it.uid, c.shortfall, ZERO, g.ts, "unknown");
+              extra.push(FLAG.shortfall);
+            }
+            basis = basisSource([c], startTs);
+          } else {
+            const c = pendingOrders.consume(it.uid, q);
+            book.addSlices(l.asset, c.slices);
+            if (c.shortfall.gt(0)) book.add(l.asset, c.shortfall, ZERO, g.ts, "unknown");
+          }
+          rollOf(l.asset).swapOut += l.delta;
+          const label = it.kind === "place" ? "CoW Swap ETH order placed (ETH held until filled)" : "CoW Swap ETH order refunded";
+          ledger.push(ledgerRow(g, { asset: l.asset, symbol: info(l.asset).symbol, q: qty(l.asset, l.delta), quote: quoteOf(l.asset, g.ts), priced: true, counterparty: l.counterparty, role: legRole(l.delta), label, flags: extra, basis }));
+        }
+        break;
+      }
+
       case "TRANSFER_IN":
       case "INFLOW_CONTRACT":
       case "STAKING_WITHDRAWAL": {
@@ -897,7 +1047,9 @@ export function computeReport(input: ComputeInput): Report {
           if (!inScope(l.asset)) continue;
           const v = p ? q.mul(p) : ZERO;
           const legFlags = [...g.flags, ...flagsHere];
-          book.add(l.asset, q, p ?? ZERO, g.ts);
+          book.add(l.asset, q, p ?? ZERO, g.ts, g.category === "TRANSFER_IN" ? "received" : "income");
+          if (evidence === "likely_staking_rewards") addIncome(g, "staking_rewards", l.asset, q, p ? v : null, id);
+          else if (evidence === "unresolved") addIncome(g, "unresolved_inflow", l.asset, q, p ? v : null, id);
           if (g.category === "TRANSFER_IN") {
             inEoa = inEoa.add(v);
             rollOf(l.asset).transfersIn += l.delta;
@@ -968,6 +1120,7 @@ export function computeReport(input: ComputeInput): Report {
           const v = p ? q.mul(p) : ZERO;
           const legExtra = [...(p ? [] : [FLAG.priceMissing]), ...(c.shortfall.gt(0) ? [FLAG.shortfall] : [])];
           const legFlags = [...g.flags, ...legExtra];
+          dispose(g, g.category === "TRANSFER_OUT" ? "transfer_out" : "contract_outflow", l.asset, c, p ? v : null, id);
           holding = holding.add(v.sub(c.basis));
           if (g.category === "TRANSFER_OUT") {
             outEoa = outEoa.add(v);
@@ -1209,6 +1362,7 @@ export function computeReport(input: ComputeInput): Report {
         const dq = qty(k, chk.rebase);
         const dv = p1 ? dq.mul(p1) : ZERO;
         rebaseUsd = rebaseUsd.add(dv);
+        addIncome({ hash: "", ts: endTs }, "rebase", k, dq, p1 ? dv : null, eventId("", k, "rebase"));
         if (dv.abs().gte(new D("0.01"))) {
           review.push({
             ts: endTs,
@@ -1254,6 +1408,7 @@ export function computeReport(input: ComputeInput): Report {
       const dv = p1 ? dq.mul(p1) : ZERO;
       rebaseUsd = rebaseUsd.add(dv);
       const id = eventId("", k, "rebase");
+      addIncome({ hash: "", ts: endTs }, "rebase", k, dq, p1 ? dv : null, id);
       const period: TxGroup = { hash: "", block: input.meta.endBlock, ts: endTs, txIndex: 0, category: "INFLOW_CONTRACT", legs: [], unpricedLegs: [], gasWei: BigInt(0), venue: null, counterparty: null, counterpartyType: "unknown", flags: [], meta: null };
       ledger.push(ledgerRow(period, { asset: k, symbol: a.symbol, q: dq, quote: quoteOf(k, endTs), priced: true, counterparty: "", role: "rebase", label: "Rebase (balance change without transfer)", movementType: "rebase" }));
       // Share-based tokens leave 1-wei rounding dust; only real changes need review.
@@ -1341,6 +1496,7 @@ export function computeReport(input: ComputeInput): Report {
       interestRaw += chk.rebase;
       const dv = q1 ? qty(k, chk.rebase).mul(q1.price) : ZERO;
       interestUsd = interestUsd.add(dv);
+      if (scoped) addIncome({ hash: "", ts: endTs }, "interest_expense", k, qty(k, chk.rebase), q1 ? dv : null, eventId("", k, "interest"));
       evidence = st ? (kindOf(st) === "morpho_borrow" ? "Morpho borrow shares" : "debt token scaled balance") : evidence;
       ledger.push(withId(ledgerRow(periodGroup(), { asset: k, symbol: a.symbol, q: qty(k, chk.rebase), quote: q1, priced: true, counterparty: "", role: "interest", label: INTEREST_LABEL[kindOf(st!) as keyof typeof INTEREST_LABEL] ?? "Interest on borrowed position", movementType: "interest" }), "interest"));
     }
@@ -1480,6 +1636,8 @@ export function computeReport(input: ComputeInput): Report {
   }
 
   const unrealized = lotValue.sub(lotBasis);
+  // History lots: part of the opening value is gain accrued before the start (0 with start-date lots).
+  const openingUnrealized = historyLotsUsed ? v0.sub(openingBasis) : ZERO;
   const gapAssets = v1.sub(lotValue).sub(rebaseUsd);
   // Net value: tracked assets minus tracked liabilities. Borrows and repays move both sides equally.
   const gap = gapAssets.sub(liabUnexplainedUsd);
@@ -1521,15 +1679,18 @@ export function computeReport(input: ComputeInput): Report {
   }
   bridge.push(
     { key: "beforeResult", label: "Net value at opening plus net external flows", usd: str(nv0.add(netExternal)), kind: "subtotal" },
-    { key: "realized", label: "Swap results vs. FIFO basis", usd: str(realized), kind: "delta", note: "Each swap shows whether it used period-basis or in-period lots." },
+    { key: "realized", label: `Swap results vs. ${COST_METHOD_LABEL[costMethod]} basis`, usd: str(realized), kind: "delta", note: "Each swap shows whether it used period-basis or in-period lots." },
     { key: "unrealized", label: "Unrealized P&L on holdings at end", usd: str(unrealized), kind: "delta" },
+    ...(openingUnrealized.isZero()
+      ? []
+      : [{ key: "openingUnrealized", label: "Less: unrealized P&L already accrued at opening", usd: str(openingUnrealized.neg()), kind: "delta" as const, note: "Opening value minus the history cost of the opening lots: gain from before the start date, inside the swap results and unrealized P&L above." }]),
     { key: "gas", label: "Gas fees", usd: str(gasFmv.neg()), kind: "delta" },
     {
       key: "holding",
       label: "Price change on assets sent out or spent on gas",
       usd: str(holding),
       kind: "delta",
-      note: "Market value when they left the wallet minus their FIFO cost.",
+      note: "Market value when they left the wallet minus their cost basis.",
     },
   );
   if (!rebaseUsd.isZero()) {
@@ -1571,6 +1732,7 @@ export function computeReport(input: ComputeInput): Report {
     .add(netExternal)
     .add(realized)
     .add(unrealized)
+    .sub(openingUnrealized)
     .sub(gasFmv)
     .add(holding)
     .add(rebaseUsd)
@@ -1757,6 +1919,31 @@ export function computeReport(input: ComputeInput): Report {
     },
   ];
 
+  // ---------- Tax summary in a nutshell ----------
+  const basisFrom = input.openingLots ? "history" : "period";
+  const fxAvailable = !!input.fx && fxOf(endTs) !== null;
+  const closingLots: ClosingLot[] = scopeKeys.flatMap((k) =>
+    book.lotsOf(k).map((l) => ({ qty: l.qty, unitCost: l.unitCost, unitCostEur: l.unitCostEur, acquiredTs: l.acquiredTs, source: l.source ?? "acquired", price: P1(k) })),
+  );
+  const tax = buildTaxSummary({
+    method: costMethod,
+    basisFrom,
+    scope,
+    startDate: input.meta.startDate,
+    endDate: input.meta.endDate,
+    startTs,
+    endTs,
+    disposals,
+    income: incomeRows,
+    fees,
+    fx: fxOf,
+    fxAvailable,
+    closingLots,
+    netValueUsd: nv1,
+    rateChangesUsd: staking.filter((r) => r.inScope && r.rateChangeUsd).reduce((acc, r) => acc.add(r.rateChangeUsd!), ZERO),
+  });
+  if (input.captureLots) input.captureLots.lots = book.snapshot();
+
   const report: Report = {
     meta: {
       ...input.meta,
@@ -1768,8 +1955,11 @@ export function computeReport(input: ComputeInput): Report {
       endBlockHash: input.meta.endBlockHash ?? null,
       scope,
       currency: "USD",
-      sources: SOURCES,
-      method: methodNotes(scope),
+      costMethod,
+      basisFrom,
+      fx: fxAvailable ? { currency: "EUR", source: FX_SOURCE } : null,
+      sources: fxAvailable ? [...SOURCES, FX_SOURCE_LINE] : SOURCES,
+      method: methodNotes(scope, { costMethod, basisFrom, fx: fxAvailable }),
     },
     summary: {
       openingUsd: str(v0),
@@ -1823,6 +2013,9 @@ export function computeReport(input: ComputeInput): Report {
     conversions,
     positions,
     liabilities,
+    disposals,
+    income: incomeRows,
+    tax,
     coverage,
   };
   report.meta.reportId = computeReportId(report);

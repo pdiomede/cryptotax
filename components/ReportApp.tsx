@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Report, Scope } from "@/lib/types";
+import type { CostMethod, Report, Scope } from "@/lib/types";
 import { addDays, todayUtc } from "@/lib/calendar";
 import { DatePicker } from "./DatePicker";
+import { MethodSwitch } from "./MethodSwitch";
 import { ScopeSwitch } from "./ScopeSwitch";
 import { ReportView } from "./report/ReportView";
 import { Button } from "./report/ui";
@@ -28,17 +29,18 @@ export function ReportApp() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [scope, setScope] = useState<Scope>("core");
+  const [costMethod, setCostMethod] = useState<CostMethod>("fifo");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   /** The form values the report on screen was built from. */
   const [builtFor, setBuiltFor] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
-  const inputKey = JSON.stringify([address.trim().toLowerCase(), startDate, endDate, scope]);
+  const inputKey = JSON.stringify([address.trim().toLowerCase(), startDate, endDate, scope, costMethod]);
 
   useEffect(() => {
     const p = presets()[0];
-    let saved: { address?: string; startDate?: string; endDate?: string; scope?: Scope } = {};
+    let saved: { address?: string; startDate?: string; endDate?: string; scope?: Scope; costMethod?: CostMethod } = {};
     try {
       saved = JSON.parse(localStorage.getItem(LAST_INPUT_KEY) || "{}");
     } catch {
@@ -48,6 +50,7 @@ export function ReportApp() {
     setStartDate(saved.startDate ?? p.start);
     setEndDate(saved.endDate ?? p.end);
     if (saved.scope === "all" || saved.scope === "core") setScope(saved.scope);
+    if (saved.costMethod === "fifo" || saved.costMethod === "lifo" || saved.costMethod === "average") setCostMethod(saved.costMethod);
   }, []);
 
   useEffect(() => {
@@ -68,7 +71,7 @@ export function ReportApp() {
     setLoading(true);
     setElapsed(0);
     try {
-      localStorage.setItem(LAST_INPUT_KEY, JSON.stringify({ address, startDate, endDate, scope }));
+      localStorage.setItem(LAST_INPUT_KEY, JSON.stringify({ address, startDate, endDate, scope, costMethod }));
     } catch {
       // ignore
     }
@@ -76,7 +79,7 @@ export function ReportApp() {
       const res = await fetch("/api/report", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ address: address.trim(), startDate, endDate, scope }),
+        body: JSON.stringify({ address: address.trim(), startDate, endDate, scope, costMethod }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
@@ -149,9 +152,15 @@ export function ReportApp() {
               {p.label}
             </Button>
           ))}
-          <div className="ml-auto flex items-center gap-2">
-            <span id="scope-label">Totals include:</span>
-            <ScopeSwitch value={scope} onChange={setScope} />
+          <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex items-center gap-2">
+              <span id="method-label">Cost basis:</span>
+              <MethodSwitch value={costMethod} onChange={setCostMethod} />
+            </div>
+            <div className="flex items-center gap-2">
+              <span id="scope-label">Totals include:</span>
+              <ScopeSwitch value={scope} onChange={setScope} />
+            </div>
           </div>
         </div>
       </form>
@@ -160,7 +169,7 @@ export function ReportApp() {
         <div className="flex items-center gap-3 rounded-xl border border-line bg-surface px-5 py-4 text-sm text-ink-2">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent" aria-hidden="true" />
           <span>
-            Fetching transactions, balances and prices ({elapsed}s). Active wallets or long periods can take a minute.
+            Fetching transactions, balances, prices and the earlier wallet history for the cost basis ({elapsed}s). The first run on an active wallet can take a few minutes; later runs use the cache.
           </span>
         </div>
       )}
@@ -173,7 +182,7 @@ export function ReportApp() {
 
       {report && !loading && builtFor !== inputKey && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-bg)] px-5 py-3 text-sm text-[var(--warn-text)]">
-          <span>The wallet, dates or scope changed since this report was built. The report and its exports below still show the previous inputs.</span>
+          <span>The wallet, dates, scope or cost basis method changed since this report was built. The report and its exports below still show the previous inputs.</span>
           <button type="submit" form="report-form" className="cursor-pointer rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-accent-text hover:bg-accent-hover">
             Update report
           </button>

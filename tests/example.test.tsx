@@ -50,13 +50,32 @@ describe.runIf(ready)("consultant example snapshot", () => {
     expect(fmtUsd(opening.toString())).toBe("$51.07");
   });
 
+  it("is schema 6 with the tax summary, disposals and income, from the full wallet history", () => {
+    expect(r.meta.schemaVersion).toBe(6);
+    expect(r.meta.costMethod).toBe("fifo");
+    expect(r.meta.basisFrom).toBe("history");
+    expect(r.coverage.find((c) => c.key === "basis_history")!.detail).toContain("Replayed 2021-05-23 to 2026-11-29");
+    const zip = zipFiles(r);
+    const tax = parseCsv(zip[`${fileBase(r)}_tax_summary.csv`]);
+    const net = tax.find((x) => x.figure === "realized.net")!;
+    expect(net.usd).toBe(r.summary.realizedUsd);
+    // The realized result is rebuilt from the swap rows of disposals.csv.
+    const disposals = parseCsv(zip[`${fileBase(r)}_disposals.csv`]);
+    const swapGain = disposals.filter((d) => d.disposal_kind.startsWith("swap_") || d.disposal_kind === "stable_to_crypto").reduce((a, d) => a.add(d.gain_usd), new D(0));
+    expect(swapGain.eq(r.summary.realizedUsd)).toBe(true);
+    expect(fmtUsd(r.summary.realizedUsd)).toBe("-$0.79");
+  });
+
   it("renders a PDF that agrees with the CSV bundle and labels the swap basis", async () => {
     const buf = await renderToBuffer(<ReportPdf r={r} />);
     const text = pdfText(buf);
     const flat = text.replace(/\s+/g, " ");
     expect(flat).toContain(statusLine(r));
-    expect(flat).toContain("Swap result vs. period basis: -$0.27");
-    expect(flat).toContain("Historical acquisition basis unavailable");
+    // Cost basis from the full wallet history: the swap uses the real purchase lots.
+    expect(flat).toContain("Swap result vs. historical cost: -$0.79");
+    expect(flat).not.toContain("Historical acquisition basis unavailable");
+    expect(flat).toContain("Tax summary");
+    expect(flat).toContain("Net realized result");
     const zip = zipFiles(r);
     expect(mismatches(csvFacts(zip[`${fileBase(r)}_summary.csv`]), pdfFacts(text))).toEqual([]);
     if (process.env.EXAMPLE_OUT) {

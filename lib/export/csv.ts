@@ -1,7 +1,8 @@
 import { CHAIN_ID, CORE_LABEL, CORE_SYMBOLS_TEXT, assetIdOf } from "@/lib/config/tokens";
 import { fmtDateIso } from "@/lib/format";
 import { D } from "@/lib/decimal";
-import { ESTIMATE_LABEL, PRICE_SOURCE } from "@/lib/labels";
+import { COST_METHOD_LABEL, DISPOSAL_KIND_LABEL, ESTIMATE_LABEL, INCOME_KIND_LABEL, PRICE_SOURCE } from "@/lib/labels";
+import { basisQualityRows, cashOutRows, sumMoney, taxSections } from "@/lib/taxRows";
 import { classificationStatus, coverageStatus, quantityStatus } from "@/lib/status";
 import type { Report } from "@/lib/types";
 
@@ -34,7 +35,10 @@ export type TableId =
   | "conversions"
   | "positions"
   | "liabilities"
-  | "ledger";
+  | "ledger"
+  | "tax_summary"
+  | "disposals"
+  | "income";
 
 const legsText = (legs: { qty: string; symbol: string }[]) => legs.map((l) => `${l.qty} ${l.symbol}`).join(" + ");
 const iso = (ts: number | null) => (ts === null ? "" : fmtDateIso(ts));
@@ -55,6 +59,10 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
   const m = r.meta;
   const id = m.reportId;
   const withId = (rows: Cell[][]) => rows.map((row) => [id, ...row]);
+  const tax = r.tax;
+  const fx = m.fx !== null;
+  const realizedNet = sumMoney(tax.years.map((y) => y.realized.net));
+  const incomeTotal = sumMoney(tax.years.map((y) => y.incomeTotal));
   const movementTypes = (asset: string) => [...new Set(r.ledger.filter((l) => l.asset === asset).map((l) => l.movementType))].join(" | ");
   return {
     summary: {
@@ -119,6 +127,20 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ["core_assets_closing_usd", r.balanceTotals.closingUsd],
         ["conversion_count", r.conversions.length],
         ["staking_token_count", r.staking.length],
+        ["cost_method", COST_METHOD_LABEL[m.costMethod]],
+        ["cost_basis_from", m.basisFrom === "history" ? "full wallet history" : "start-date prices"],
+        ["fx_currency", m.fx?.currency ?? ""],
+        ["fx_source", m.fx?.source ?? "unavailable"],
+        ["realized_net_usd", realizedNet.usd],
+        ["realized_net_eur", realizedNet.eur],
+        ["income_total_usd", incomeTotal.usd],
+        ["income_total_eur", incomeTotal.eur],
+        ["unrealized_cutoff_usd", tax.cashOut.unrealized.usd],
+        ["unrealized_cutoff_eur", tax.cashOut.unrealized.eur],
+        ["cash_out_result_usd", tax.cashOut.realizedPlusUnrealized.usd],
+        ["cash_out_result_eur", tax.cashOut.realizedPlusUnrealized.eur],
+        ["disposal_row_count", r.disposals.length],
+        ["income_row_count", r.income.length],
       ],
     },
     balances: {
@@ -227,7 +249,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "transfers",
       title: "External flows",
       role: "per_external_flow",
-      headers: ["report_id", "event_id", "date_utc", "tx_hash", "direction", "category", "category_label", "evidence", "asset", "token_address", "asset_id", "qty", "qty_signed", "price_usd", "usd", "usd_signed", "counterparty", "counterparty_type", "fifo_cost_usd", "price_change_since_cost_usd", "basis_source", "classification_status", "flags"],
+      headers: ["report_id", "event_id", "date_utc", "tx_hash", "direction", "category", "category_label", "evidence", "asset", "token_address", "asset_id", "qty", "qty_signed", "price_usd", "usd", "usd_signed", "counterparty", "counterparty_type", "cost_basis_usd", "price_change_since_cost_usd", "basis_source", "classification_status", "flags"],
       rows: withId(
         r.transfers.map((x) => [
           x.eventId,
@@ -508,6 +530,58 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ]),
       ),
     },
+    tax_summary: {
+      id: "tax_summary",
+      title: "Tax summary",
+      role: "per_year_figure",
+      headers: ["report_id", "section", "figure", "label", "year", "from_utc", "to_utc", "count", "usd", "eur", "share"],
+      rows: withId([
+        ...taxSections(tax, fx).flatMap((sec) =>
+          sec.rows.flatMap((row) => tax.years.map((y, i) => [sec.key, row.key, row.label, y.year, y.from, y.to, row.values[i].count, row.values[i].money.usd, row.values[i].money.eur, null])),
+        ),
+        ...cashOutRows(tax).map((row) => ["cash_out", row.key, row.label, null, m.startDate, m.endDate, null, row.money.usd, row.money.eur, null]),
+        ...basisQualityRows(tax).map((row) => ["basis_quality", row.key, row.label, null, m.startDate, m.endDate, null, row.money.usd, row.money.eur, row.share]),
+      ]),
+    },
+    disposals: {
+      id: "disposals",
+      title: "Disposals",
+      role: "per_lot_slice",
+      headers: ["report_id", "event_id", "date_utc", "tx_hash", "disposal_kind", "disposal_label", "asset", "token_address", "asset_id", "qty", "acquired_utc", "holding_days", "holding_term", "basis_source", "proceeds_usd", "basis_usd", "gain_usd", "fx_usd_per_eur", "proceeds_eur", "basis_eur", "gain_eur"],
+      rows: withId(
+        r.disposals.map((x) => [
+          x.eventId,
+          fmtDateIso(x.ts),
+          x.hash,
+          x.kind,
+          DISPOSAL_KIND_LABEL[x.kind],
+          x.symbol,
+          tokenAddress(x.asset),
+          assetId(x.asset),
+          x.qty,
+          iso(x.acquiredTs),
+          x.holdingDays,
+          x.term,
+          x.basisSource,
+          x.proceedsUsd,
+          x.basisUsd,
+          x.gainUsd,
+          x.fxRate,
+          x.proceedsEur,
+          x.basisEur,
+          x.gainEur,
+        ]),
+      ),
+    },
+    income: {
+      id: "income",
+      title: "Income",
+      role: "per_income_event",
+      headers: ["report_id", "event_id", "date_utc", "tx_hash", "income_kind", "income_label", "asset", "token_address", "asset_id", "qty", "usd", "fx_usd_per_eur", "eur"],
+      rows: withId(
+        r.income.map((x) => [x.eventId, fmtDateIso(x.ts), x.hash, x.kind, INCOME_KIND_LABEL[x.kind], x.symbol, tokenAddress(x.asset), assetId(x.asset), x.qty, x.usd, x.fxRate, x.eur]),
+      ),
+    },
   };
 }
 
@@ -556,7 +630,9 @@ export function figureSources(r: Report) {
     { figure: "gas_eth", value: r.summary.gasEth, file: "fees.csv", column: "fee_eth", rule: "sum(fees.csv fee_eth)" },
     { figure: "likely_yield_rebase_usd", value: r.summary.rebaseUsd, file: "ledger.csv", column: "usd_signed", rule: "sum(ledger.csv usd_signed where movement_type = rebase and counted_in_totals = yes)" },
     { figure: "conversion_count", value: String(r.conversions.length), file: "conversions.csv", column: "", rule: "count(conversions.csv rows)" },
-    { figure: "unrealized_usd", value: r.summary.unrealizedUsd, file: "value_bridge.csv", column: "usd", rule: "value_bridge.csv line_key = unrealized (FIFO lots left at the end, valued at end prices)" },
+    { figure: "unrealized_usd", value: r.summary.unrealizedUsd, file: "value_bridge.csv", column: "usd", rule: "value_bridge.csv line_key = unrealized (cost lots left at the end, valued at end prices)" },
+    { figure: "realized_net_usd", value: sumMoney(r.tax.years.map((y) => y.realized.net)).usd ?? "0", file: "disposals.csv", column: "gain_usd", rule: "sum(disposals.csv gain_usd where disposal_kind in (swap_to_stable, swap_to_crypto, stable_to_crypto))" },
+    { figure: "income_total_usd", value: sumMoney(r.tax.years.map((y) => y.incomeTotal)).usd ?? "0", file: "income.csv", column: "usd", rule: "sum(income.csv usd where income_kind in (staking_rewards, interest, lp_fees, rebase))" },
     { figure: "quantities_status", value: quantityStatus(r), file: "rollforward.csv", column: "difference", rule: "count(rollforward.csv rows where difference = 0) / count(rollforward.csv rows)" },
     { figure: "classification_status", value: classificationStatus(r), file: "review_items.csv", column: "", rule: "count(review_items.csv rows)" },
   ];
@@ -589,7 +665,9 @@ export function zipFiles(r: Report): Record<string, string> {
     generatedAt: m.generatedAt,
     currency: m.currency,
     signConvention: "Signed columns (qty_signed, usd_signed): positive means into the wallet.",
-    inputs: { wallet: m.wallet, ensName: m.ensName, chain: m.chain, startDate: m.startDate, endDate: m.endDate, scope: m.scope },
+    inputs: { wallet: m.wallet, ensName: m.ensName, chain: m.chain, startDate: m.startDate, endDate: m.endDate, scope: m.scope, costMethod: m.costMethod },
+    costBasis: { method: m.costMethod, from: m.basisFrom },
+    fx: m.fx,
     period: {
       startUtc: fmtDateIso(m.startTs),
       requestedEndUtc: fmtDateIso(m.requestedEndTs),

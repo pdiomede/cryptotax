@@ -26,6 +26,14 @@ export const VENUES: Record<string, string> = {
   "0xd01607c3c5ecaba394d8be377a08590149325722": "Aave V3 WETH Gateway",
   "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb": "Morpho Blue",
   "0xc36442b4a4522e871399cd717abdd847ab11fe88": "Uniswap v3 Positions",
+  // Intent-based swaps (verified in lib/config/positions.ts, INTENTS).
+  "0xc92e8bdf79f0507f65a392b0ab4667716bfe0110": "CoW Protocol",
+  "0x40a50cf069e992aa4536211b23f286ef88752187": "CoW Swap (ETH order)",
+  "0xba3cb449bd2b4adddbc894d8697f5170800eadec": "CoW Swap (ETH order)",
+  "0x04501b9b1d52e67f6862d157e00d13419d2d6e95": "CoW Swap (ETH order)",
+  "0x00000011f84b9aa48e5f8aa8b9897600006289be": "UniswapX",
+  "0x6000da47483062a0d734ba3dc7576ce6a0b645c4": "UniswapX",
+  "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5": "1inch Fusion",
 };
 
 export function venueName(address: string | null | undefined): string | null {

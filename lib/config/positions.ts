@@ -64,3 +64,38 @@ export const NFT_CUSTODIANS: Record<string, string> = {
 /** Synthetic position keys: never a token address, so they cannot collide with one. */
 export const morphoKey = (marketId: string, side: "supply" | "collateral" | "borrow") => `morpho:${marketId.toLowerCase()}:${side}`;
 export const uniswapKey = (tokenId: string, side: 0 | 1) => `univ3:${tokenId}:${side}`;
+
+/**
+ * Intent-based swaps: a solver or filler sends the transaction. Verified on 2026-12-06 against
+ * docs.cow.fi (core and periphery contracts), developers.uniswap.org (UniswapX deployments) and
+ * github.com/1inch/fusion-protocol, and on Etherscan (verified contract names, constructor arguments).
+ */
+export const INTENTS = {
+  cow: {
+    protocol: "CoW Swap",
+    /** GPv2Settlement: emits Trade(owner, sellToken, buyToken, sellAmount, buyAmount, feeAmount, orderUid). */
+    settlement: "0x9008d19f58aabd9ed0d60971565aa8510560ab41",
+    /** GPv2VaultRelayer: the approval target of CoW orders. */
+    vaultRelayer: "0xc92e8bdf79f0507f65a392b0ab4667716bfe0110",
+    /**
+     * CoWSwapEthFlow deployments (orders that sell native ETH): the first production one, the
+     * current production one and staging. Each was deployed with GPv2Settlement and WETH.
+     */
+    ethFlows: [
+      "0x40a50cf069e992aa4536211b23f286ef88752187",
+      "0xba3cb449bd2b4adddbc894d8697f5170800eadec",
+      "0x04501b9b1d52e67f6862d157e00d13419d2d6e95",
+    ],
+  },
+  uniswapx: {
+    protocol: "UniswapX",
+    /** V2DutchOrderReactor and ExclusiveDutchOrderReactor (both built on Permit2). */
+    reactors: ["0x00000011f84b9aa48e5f8aa8b9897600006289be", "0x6000da47483062a0d734ba3dc7576ce6a0b645c4"],
+  },
+  fusion: {
+    protocol: "1inch Fusion",
+    /** Fusion Settlement; its constructor points at the 1inch Limit Order Protocol v4 below. */
+    settlement: "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5",
+    limitOrderProtocol: "0x111111125421ca6dc452d289314280a0f8842a65",
+  },
+} as const;

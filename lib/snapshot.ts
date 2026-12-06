@@ -7,8 +7,10 @@ import type { Report } from "@/lib/types";
  * 2: report id, coverage checks, event ids, full-precision USD, one grain per CSV.
  * 3: CAIP-19 asset ids, token discovery. 4: staking facts, conversions, movement types.
  * 5: DeFi positions and liabilities, net value headlines, positions_checked coverage.
+ * 6: tax summary, disposals and income rows (USD and EUR), cost basis method and history,
+ *    transfers.csv cost_basis_usd (was fifo_cost_usd).
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** JSON with object keys sorted at every level, so equal content gives equal text. */
 export function canonicalJson(value: unknown): string {

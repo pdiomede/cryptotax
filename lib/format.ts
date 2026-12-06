@@ -68,3 +68,15 @@ export const etherscanTx = (hash: string) =>
   hash.startsWith("beacon-") ? null : `https://etherscan.io/tx/${hash}`;
 export const etherscanAddress = (a: string) => `https://etherscan.io/address/${a}`;
 export const etherscanBlock = (b: number) => `https://etherscan.io/block/${b}`;
+
+/** EUR for display, same rules as fmtUsd. */
+export function fmtEur(v: string | number | null | undefined, opts: { sign?: boolean } = {}): string {
+  return fmtUsd(v, opts).replace("$", "€");
+}
+
+/** A share (0.25) as a percentage ("25%"); one decimal below 10%. */
+export function fmtPct(v: string | number | null | undefined): string {
+  const n = toNum(v) * 100;
+  if (n === 0) return "0%";
+  return `${n < 10 ? n.toFixed(1) : Math.round(n)}%`;
+}

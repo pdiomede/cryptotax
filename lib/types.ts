@@ -129,6 +129,21 @@ export interface Movement {
   validatorIndex?: number;
 }
 
+/**
+ * A CoW Swap ETH order: the wallet sends ETH to the EthFlow contract (place), a solver later
+ * fills it (fill, a swap with the ETH from the placement) or the order expires (refund).
+ */
+export interface IntentLink {
+  kind: "place" | "fill" | "refund";
+  protocol: string;
+  /** CoW order uid (digest, owner, validTo), hex. */
+  uid: string;
+  /** ETH of the order this transaction uses (raw wei): placed, filled (sell plus fee) or refunded. */
+  ethRaw: bigint;
+  placeHash: string;
+  placeTs: number;
+}
+
 export interface TxMeta {
   hash: string;
   block: number;
@@ -174,6 +189,8 @@ export type Category =
   | "POSITION"
   /** Uniswap v3: the pool price moved the position between its two tokens. */
   | "REBALANCE"
+  /** An intent order that holds the wallet's ETH until a solver fills it (CoW Swap ETH order): placement or refund. */
+  | "ORDER"
   | "TRANSFER_IN"
   | "TRANSFER_OUT"
   | "INFLOW_CONTRACT"
@@ -232,6 +249,8 @@ export interface TxGroup {
   meta: TxMeta | null;
   /** Beacon withdrawals only. */
   validatorIndex?: number;
+  /** Intent order linked across transactions (CoW Swap ETH order): placement, fill or refund. */
+  intent?: IntentLink;
 }
 
 // ---------- Report (JSON-safe, all numbers as strings) ----------
@@ -263,6 +282,12 @@ export interface ReportMeta {
   endBlockHash: string | null;
   scope: Scope;
   currency: "USD";
+  /** Cost basis method used for every disposal. */
+  costMethod: CostMethod;
+  /** history: opening lots replayed from the wallet's first transaction; period: start-date price. */
+  basisFrom: "history" | "period";
+  /** Second currency of the tax figures: EUR at the ECB daily reference rate, or null when unavailable. */
+  fx: { currency: "EUR"; source: string } | null;
   sources: string[];
   method: string[];
 }
@@ -282,6 +307,9 @@ export type CoverageKey =
   | "unpriced_tokens"
   | "conversion_rates"
   | "positions_checked"
+  | "intent_orders"
+  | "basis_history"
+  | "fx_rates"
   | "reconciliation";
 
 export interface CoverageCheck {
@@ -299,7 +327,19 @@ export interface CoverageCheck {
 }
 
 /** Where the cost basis of a disposal came from. */
-export type BasisSource = "period" | "in-period" | "mixed" | "shortfall";
+/** period: start-date price; history: lots from before the start (full wallet history); in-period: acquired in the period. */
+export type BasisSource = "period" | "history" | "in-period" | "mixed" | "shortfall";
+
+/** How a disposal picks its lots: oldest first, newest first, or the pooled average cost. */
+export type CostMethod = "fifo" | "lifo" | "average";
+
+/**
+ * Where a lot's cost comes from. acquired: bought in a swap or conversion, or borrowed (cost paid);
+ * received: transferred in from outside the wallet (value at receipt); income: rewards, interest,
+ * fees and unresolved inflows (value at receipt); period: the opening balance at the start-date
+ * price (no earlier history); unknown: disposed beyond the tracked lots (basis 0).
+ */
+export type LotSource = "acquired" | "received" | "income" | "period" | "unknown";
 
 export type ClassificationStatus = "confirmed" | "provisional" | "needs_review";
 
@@ -652,7 +692,7 @@ export interface ConversionRow {
   /** toQty / fromQty */
   rate: Num;
   valueUsd: Num | null;
-  /** FIFO cost carried to the new token (carried_basis) or taken off the lots (scope_flow). */
+  /** Cost basis carried to the new token (carried_basis) or taken off the lots (scope_flow). */
   basisUsd: Num | null;
   /** carried_basis: both legs tracked. scope_flow: one leg outside the scope. out_of_scope: listed only. */
   booking: "carried_basis" | "scope_flow" | "out_of_scope";
@@ -760,5 +800,110 @@ export interface Report {
   /** DeFi positions (vaults, Aave, Morpho, Uniswap v3), liabilities included. */
   positions: PositionRow[];
   liabilities: LiabilityRow[];
+  /** One row per lot slice that left the lots (a capital gains schedule). */
+  disposals: DisposalRow[];
+  /** Income received (and interest paid), valued when it happened. */
+  income: IncomeRow[];
+  /** Tax summary in a nutshell, per calendar year, in USD and EUR. */
+  tax: TaxSummary;
   coverage: CoverageCheck[];
+}
+
+// ---------- Tax view (legislation-neutral) ----------
+
+/** What a disposal was, so a consultant can include or exclude each kind under local rules. */
+export type DisposalKind =
+  | "swap_to_stable"
+  | "swap_to_crypto"
+  | "stable_to_crypto"
+  | "conversion_out_of_scope"
+  | "repay"
+  | "gas"
+  | "transfer_out"
+  | "contract_outflow";
+
+/** Holding period of a lot slice: up to 365 days, more, or unknown (start-date or missing lots). */
+export type HoldingTerm = "short" | "long" | "unknown";
+
+export interface DisposalRow {
+  eventId: string;
+  ts: number;
+  hash: string;
+  kind: DisposalKind;
+  asset: string;
+  symbol: string;
+  qty: Num;
+  /** Null when the lot has no real acquisition date (start-date price or missing lots). */
+  acquiredTs: number | null;
+  holdingDays: number | null;
+  term: HoldingTerm;
+  basisSource: LotSource;
+  proceedsUsd: Num | null;
+  basisUsd: Num;
+  gainUsd: Num | null;
+  /** ECB rate of the disposal day (USD per EUR). */
+  fxRate: Num | null;
+  proceedsEur: Num | null;
+  basisEur: Num | null;
+  gainEur: Num | null;
+}
+
+export type IncomeKind = "staking_rewards" | "interest" | "lp_fees" | "rebase" | "unresolved_inflow" | "interest_expense";
+
+export interface IncomeRow {
+  eventId: string;
+  ts: number;
+  hash: string;
+  kind: IncomeKind;
+  asset: string;
+  symbol: string;
+  qty: Num;
+  usd: Num | null;
+  fxRate: Num | null;
+  eur: Num | null;
+}
+
+/** An amount in USD and in EUR; null where a price or rate is missing (never a fake 0). */
+export interface Money {
+  usd: Num | null;
+  eur: Num | null;
+}
+
+export interface TaxYear {
+  year: number;
+  /** First and last day of the year inside the report period (UTC). */
+  from: string;
+  to: string;
+  /** Swaps only (to stablecoins, to crypto, from stablecoins). */
+  realized: { gains: Money; losses: Money; net: Money };
+  byKind: { kind: DisposalKind; proceeds: Money; basis: Money; gain: Money; count: number }[];
+  byTerm: { term: HoldingTerm; gain: Money }[];
+  income: { kind: IncomeKind; amount: Money; count: number }[];
+  /** Staking rewards, interest, LP fees and rebases. */
+  incomeTotal: Money;
+  /** Unresolved inflows from contracts: possible airdrops or claims, to classify. */
+  toClassify: Money;
+  costs: { gas: Money; interestExpense: Money };
+  /** Transfers out and contract outflows: not sales the app can see. */
+  outflowsUnknown: { value: Money; gainIfSale: Money; count: number };
+}
+
+export interface TaxSummary {
+  method: CostMethod;
+  basisFrom: "history" | "period";
+  years: TaxYear[];
+  /** If everything in scope were sold at cutoff prices. */
+  cashOut: {
+    asOfTs: number;
+    netValue: Money;
+    basis: Money;
+    unrealized: Money;
+    byTerm: { term: HoldingTerm; gain: Money }[];
+    realizedPlusUnrealized: Money;
+  };
+  /** Share of disposed value by where its cost basis came from. */
+  basisQuality: { source: LotSource; proceeds: Money; share: Num }[];
+  /** Value accrued in wrapped tokens (wstETH, sUSDS...) without new units: not received. */
+  rateChanges: Money;
+  notes: string[];
 }

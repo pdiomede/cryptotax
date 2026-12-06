@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+import { encodeAbiParameters, encodeEventTopics, parseAbi, type Hex } from "viem";
+import { INTENTS } from "@/lib/config/positions";
+import { ETH_KEY, WETH_ADDRESS } from "@/lib/config/tokens";
+import { D } from "@/lib/decimal";
+import { groupAndClassify } from "@/lib/engine/classify";
+import { computeReport } from "@/lib/engine/compute";
+import { applyIntents, COW_DOMAIN_SEPARATOR, cowOrderUid, intentCandidates, type CowOrder, type ReceiptLog, type Receipts } from "@/lib/engine/intents";
+import { normalize } from "@/lib/engine/normalize";
+import { FLAG } from "@/lib/labels";
+import type { CounterpartyType, EsInternalTx, EsNormalTx, EsTokenTx, RawWalletData } from "@/lib/types";
+import { END_TS, EOA, START_TS, USDC, W, coreAssets, prices } from "./fixtures";
+
+const E18 = BigInt(10) ** BigInt(18);
+const ETH_FLOW = INTENTS.cow.ethFlows[1];
+const SETTLEMENT = INTENTS.cow.settlement;
+const FILLER = "0x6666666666666666666666666666666666666666";
+const REACTOR = INTENTS.uniswapx.reactors[0];
+const usdc = (x: number) => BigInt(x) * BigInt(1_000_000);
+const ts = (block: number) => String(START_TS + (block - 100) * 12);
+const cpType = (a: string): CounterpartyType => (a === EOA || a === FILLER ? "eoa" : "contract");
+
+const tx = (block: number, hash: string, to: string, value: bigint, from = W): EsNormalTx => ({
+  blockNumber: String(block), timeStamp: ts(block), hash, transactionIndex: "1", from, to, value: value.toString(),
+  gasPrice: "20000000000", gasUsed: "50000", isError: "0", txreceipt_status: "1", input: "0x", methodId: "0x",
+});
+const token = (block: number, hash: string, contract: string, from: string, to: string, value: bigint, symbol: string, decimals: number, txIndex = "0"): EsTokenTx => ({
+  blockNumber: String(block), timeStamp: ts(block), hash, from, to, value: value.toString(), contractAddress: contract,
+  tokenName: symbol, tokenSymbol: symbol, tokenDecimal: String(decimals), transactionIndex: txIndex,
+});
+const internal = (block: number, hash: string, from: string, to: string, value: bigint): EsInternalTx => ({ blockNumber: String(block), timeStamp: ts(block), hash, from, to, value: value.toString(), isError: "0" });
+
+const ABI = parseAbi([
+  "event OrderPlacement(address indexed sender, (address sellToken, address buyToken, address receiver, uint256 sellAmount, uint256 buyAmount, uint32 validTo, bytes32 appData, uint256 feeAmount, bytes32 kind, bool partiallyFillable, bytes32 sellTokenBalance, bytes32 buyTokenBalance) order, (uint8 scheme, bytes data) signature, bytes data)",
+  "event Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, uint256 buyAmount, uint256 feeAmount, bytes orderUid)",
+  "event OrderInvalidation(bytes orderUid)",
+]);
+const ZERO32 = `0x${"0".repeat(64)}` as Hex;
+const order = (sellAmount: bigint, buyAmount: bigint, salt: number): CowOrder => ({
+  sellToken: WETH_ADDRESS, buyToken: USDC, receiver: W, sellAmount, buyAmount, validTo: 4294967295,
+  appData: `0x${salt.toString(16).padStart(64, "0")}`, feeAmount: BigInt(0), kind: ZERO32, partiallyFillable: false, sellTokenBalance: ZERO32, buyTokenBalance: ZERO32,
+});
+const placementLog = (o: CowOrder): ReceiptLog => ({
+  address: ETH_FLOW,
+  topics: encodeEventTopics({ abi: ABI, eventName: "OrderPlacement", args: { sender: W as Hex } }) as string[],
+  data: encodeAbiParameters(
+    [
+      { type: "tuple", components: ["address", "address", "address", "uint256", "uint256", "uint32", "bytes32", "uint256", "bytes32", "bool", "bytes32", "bytes32"].map((t, i) => ({ type: t, name: `f${i}` })) },
+      { type: "tuple", components: [{ type: "uint8", name: "scheme" }, { type: "bytes", name: "data" }] },
+      { type: "bytes" },
+    ],
+    [
+      { f0: o.sellToken as Hex, f1: o.buyToken as Hex, f2: o.receiver as Hex, f3: o.sellAmount, f4: o.buyAmount, f5: o.validTo, f6: o.appData as Hex, f7: o.feeAmount, f8: o.kind as Hex, f9: o.partiallyFillable, f10: o.sellTokenBalance as Hex, f11: o.buyTokenBalance as Hex },
+      { scheme: 0, data: "0x" },
+      "0x",
+    ],
+  ),
+});
+const tradeLog = (uid: string, sellAmount: bigint, buyAmount: bigint): ReceiptLog => ({
+  address: SETTLEMENT,
+  topics: encodeEventTopics({ abi: ABI, eventName: "Trade", args: { owner: ETH_FLOW as Hex } }) as string[],
+  data: encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "bytes" }], [WETH_ADDRESS as Hex, USDC as Hex, sellAmount, buyAmount, BigInt(0), uid as Hex]),
+});
+const invalidationLog = (uid: string): ReceiptLog => ({
+  address: ETH_FLOW,
+  topics: encodeEventTopics({ abi: ABI, eventName: "OrderInvalidation" }) as string[],
+  data: encodeAbiParameters([{ type: "bytes" }], [uid as Hex]),
+});
+
+// Opening 10 ETH. A: 1 ETH order, filled by a solver in B for 2,100 USDC. C: 0.5 ETH order,
+// cancelled by the owner in D (ETH back). E: 0.2 ETH order still open at the cutoff.
+// F: a UniswapX fill (100 USDC for 0.04 WETH) sent by a filler.
+const filled = order(E18, usdc(2000), 1);
+const cancelled = order(E18 / BigInt(2), usdc(1000), 2);
+const open = order(E18 / BigInt(5), usdc(400), 3);
+const uidFilled = cowOrderUid(filled, ETH_FLOW);
+const uidCancelled = cowOrderUid(cancelled, ETH_FLOW);
+
+function wallet(): RawWalletData {
+  return {
+    txs: [tx(102, "0xa", ETH_FLOW, E18), tx(106, "0xc", ETH_FLOW, E18 / BigInt(2)), tx(108, "0xd", ETH_FLOW, BigInt(0)), tx(110, "0xe", ETH_FLOW, E18 / BigInt(5))],
+    internals: [internal(108, "0xd", ETH_FLOW, W, E18 / BigInt(2))],
+    tokenTransfers: [
+      token(104, "0xb", USDC, SETTLEMENT, W, usdc(2100), "USDC", 6),
+      token(112, "0xf", USDC, W, FILLER, usdc(100), "USDC", 6, "7"),
+      token(112, "0xf", WETH_ADDRESS, FILLER, W, E18 / BigInt(25), "WETH", 18, "7"),
+    ],
+    beacon: [],
+  };
+}
+const receipts = (): Receipts =>
+  new Map<string, ReceiptLog[] | null>([
+    ["0xa", [placementLog(filled)]],
+    ["0xb", [tradeLog(uidFilled, E18, usdc(2100))]],
+    ["0xc", [placementLog(cancelled)]],
+    ["0xd", [invalidationLog(uidCancelled)]],
+    ["0xe", [placementLog(open)]],
+    ["0xf", [{ address: REACTOR, topics: [ZERO32], data: "0x" }]],
+  ]);
+
+function build(rc: Receipts = receipts()) {
+  const assets = coreAssets();
+  const n = normalize(W, wallet());
+  const universe = new Set(assets.keys());
+  const groups = groupAndClassify(n, { wallet: W, universe, symbolOf: (k) => assets.get(k)?.symbol ?? "?", counterpartyType: cpType });
+  const candidates = intentCandidates(groups, W);
+  const coverage = applyIntents(groups, rc, W);
+  const gas = BigInt(4) * BigInt(10) ** BigInt(15);
+  const report = computeReport({
+    scope: "core",
+    meta: { version: "test", generatedAt: "", wallet: W, ensName: null, chain: "Ethereum mainnet", startDate: "", endDate: "", startTs: START_TS, endTs: END_TS, startBlock: 100, endBlock: 200 },
+    assets,
+    unpricedTokens: new Map(),
+    groups,
+    opening: { [ETH_KEY]: BigInt(10) * E18 },
+    closing: { [ETH_KEY]: BigInt(10) * E18 - E18 - E18 / BigInt(5) - gas, [USDC]: usdc(2000), [WETH_ADDRESS]: E18 / BigInt(25) },
+    prices,
+    counterpartyType: cpType,
+    coverage: [coverage],
+  });
+  return { groups, candidates, coverage, report };
+}
+const byHash = (groups: ReturnType<typeof build>["groups"], h: string) => groups.find((g) => g.hash === h)!;
+
+describe("intent swaps", () => {
+  it("computes the GPv2Settlement mainnet domain separator", () => {
+    // Read on-chain from domainSeparator() of 0x9008d19f...ab41.
+    expect(COW_DOMAIN_SEPARATOR).toBe("0xc078f884a2676e1345748b1feace7b0abee5d00ecadb6e574dcdd109a63e8943");
+    expect(uidFilled.length).toBe(2 + 56 * 2);
+    expect(uidFilled.endsWith(`${ETH_FLOW.slice(2)}ffffffff`)).toBe(true);
+  });
+
+  it("reads receipts only for placements, solver fills, refunds and unnamed solver swaps", () => {
+    const { candidates } = build();
+    expect(candidates.sort()).toEqual(["0xa", "0xb", "0xc", "0xd", "0xe", "0xf"]);
+  });
+
+  it("links a CoW Swap ETH order across two transactions into one swap", () => {
+    const { groups, report } = build();
+    expect(byHash(groups, "0xa").category).toBe("ORDER");
+    expect(byHash(groups, "0xb").category).toBe("SWAP");
+    const swap = report.swaps.find((s) => s.hash === "0xb")!;
+    expect(swap.venue).toBe("CoW Swap (ETH order)");
+    expect(swap.sold.map((x) => [x.symbol, x.qty])).toEqual([["ETH", "1"]]);
+    expect(swap.bought.map((x) => [x.symbol, x.qty])).toEqual([["USDC", "2100"]]);
+    // Basis: the opening ETH at 2,000; proceeds 2,100.
+    expect(new D(swap.costBasisUsd!).toFixed(2)).toBe("2000.00");
+    expect(new D(swap.realizedUsd!).toFixed(2)).toBe("100.00");
+    expect(swap.eventIds).toContain("0xa:ETH:out");
+    expect(swap.flags).not.toContain(FLAG.solverPaid);
+  });
+
+  it("returns a cancelled order's ETH without an external flow", () => {
+    const { groups, report } = build();
+    expect(byHash(groups, "0xc").category).toBe("ORDER");
+    expect(byHash(groups, "0xd").category).toBe("ORDER");
+    expect(byHash(groups, "0xd").intent?.kind).toBe("refund");
+    expect(report.transfers.some((t) => t.hash === "0xc" || t.hash === "0xd")).toBe(false);
+  });
+
+  it("keeps an order still open at the cutoff as a provisional outflow", () => {
+    const { groups, report, coverage } = build();
+    expect(byHash(groups, "0xe").category).toBe("OUTFLOW_CONTRACT");
+    expect(byHash(groups, "0xe").flags).toContain(FLAG.orderOpen);
+    expect(report.review.some((q) => q.hash === "0xe" && q.classificationStatus === "provisional")).toBe(true);
+    // Only the open order is an external flow: 0.2 ETH at 2,000.
+    expect(new D(report.summary.netExternalUsd).toFixed(2)).toBe("-400.00");
+    expect(coverage.messages.join(" ")).toContain("1 CoW Swap ETH order(s) not filled");
+  });
+
+  it("names a UniswapX fill from the receipt and notes the solver-paid gas", () => {
+    const { report } = build();
+    const swap = report.swaps.find((s) => s.hash === "0xf")!;
+    expect(swap.venue).toBe("UniswapX");
+    expect(swap.flags).toContain(FLAG.solverPaid);
+  });
+
+  it("reconciles every asset and closes the bridge", () => {
+    const { report } = build();
+    expect(report.summary.assetsReconciled).toBe(report.summary.assetsTracked);
+    const gap = report.bridge.find((b) => b.key === "gap");
+    expect(!gap || new D(gap.usd ?? "0").abs().lt("0.000001")).toBe(true);
+  });
+
+  it("leaves both halves unlinked when the receipts cannot be read", () => {
+    const rc: Receipts = new Map([...receipts()].map(([h]) => [h, null]));
+    const { groups, coverage } = build(rc);
+    expect(byHash(groups, "0xa").category).toBe("OUTFLOW_CONTRACT");
+    expect(byHash(groups, "0xb").category).toBe("INFLOW_CONTRACT");
+    expect(coverage.status).toBe("partial");
+  });
+});

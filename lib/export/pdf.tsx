@@ -1,8 +1,9 @@
 import { Document, Image, Link, Page, StyleSheet, Text, View, pdf } from "@react-pdf/renderer";
 import { CORE_ASSETS, CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { APP_NAME } from "@/lib/brand";
-import { fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, INTEREST_LABEL, LIABILITIES_LABEL, NET_CLOSING_LABEL, PERIOD_CHANGE_LABEL, POSITION_STATUS_LABEL, VALUATION_LABEL } from "@/lib/labels";
+import { fmtDate, fmtPct, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
+import { basisQualityRows, cashOutRows, sumMoney, taxSections } from "@/lib/taxRows";
+import { BOOKING_LABEL, COST_METHOD_LABEL, DISPOSAL_KIND_LABEL, HOLDING_TERM_LABEL, INCOME_KIND_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, INTEREST_LABEL, LIABILITIES_LABEL, NET_CLOSING_LABEL, PERIOD_CHANGE_LABEL, POSITION_STATUS_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
 import { D } from "@/lib/decimal";
 import type { Report } from "@/lib/types";
@@ -62,7 +63,7 @@ interface Col {
 }
 
 /** A table cell: plain text, or text with a color, a link or a coin logo (PNG data URI). */
-type Cell = string | { t: string; color?: string; href?: string; icon?: string /* "" keeps an empty slot */ };
+type Cell = string | { t: string; color?: string; href?: string; icon?: string /* "" keeps an empty slot */; bold?: boolean; indent?: boolean; muted?: boolean };
 
 /** Coin logos by asset key, as PNG data URIs (react-pdf cannot draw SVG files). */
 export type PdfIcons = Record<string, string>;
@@ -81,7 +82,16 @@ function Table({ cols, rows, totalLast }: { cols: Col[]; rows: Cell[][]; totalLa
         <View key={i} style={[s.tr, i === rows.length - 1 ? { borderBottomWidth: 0 } : {}]} wrap={false}>
           {row.map((cell, j) => {
             const c = typeof cell === "string" ? { t: cell } : cell;
-            const style = [s.td, { width: `${cols[j].w}%` }, cols[j].r ? s.r : {}, totalLast && i === rows.length - 1 ? s.total : {}, c.color ? { color: c.color } : {}];
+            const style = [
+              s.td,
+              { width: `${cols[j].w}%` },
+              cols[j].r ? s.r : {},
+              totalLast && i === rows.length - 1 ? s.total : {},
+              c.bold ? { fontFamily: "Helvetica-Bold" } : {},
+              c.indent ? { paddingLeft: 14 } : {},
+              c.muted ? { color: C.ink2 } : {},
+              c.color ? { color: c.color } : {},
+            ];
             if (c.icon !== undefined) {
               return (
                 <View key={j} style={[...style, { flexDirection: "row", alignItems: "center" }]}>
@@ -131,6 +141,16 @@ const signed = (v: string | null) => {
   const n = toNum(v);
   return { t: fmtUsd(v, { sign: true }), color: n === 0 ? undefined : n > 0 ? C.pos : C.neg };
 };
+/** EUR in a column headed EUR: the number alone (Helvetica has no euro sign in this setup). */
+const eurNum = (v: string | null, o: { sign?: boolean } = {}) => (v === null ? "n/a" : fmtUsd(v, o).replace("$", ""));
+/** A result: explicit sign, green or red, zero neutral. */
+const signedCell = (v: string | null, cur: "usd" | "eur", extra: { bold?: boolean } = {}): Cell => {
+  if (v === null) return { t: "n/a", ...extra };
+  const n = toNum(v);
+  return { t: cur === "usd" ? fmtUsd(v, { sign: true }) : eurNum(v, { sign: true }), color: n === 0 ? undefined : n > 0 ? C.pos : C.neg, ...extra };
+};
+const MAX_TAX_ROWS = 300;
+
 const tx = (hash: string) =>
   !hash ? { t: "period" } : hash.startsWith("beacon-") ? { t: hash } : { t: shortAddr(hash), href: `https://etherscan.io/tx/${hash}` };
 
@@ -286,6 +306,8 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
           </View>
         )}
 
+        <TaxBlock r={r} />
+
         <Text style={s.h2} minPresenceAhead={60}>{`Open questions (${questions.length})`}</Text>
         <Text style={s.sub}>Items whose treatment depends on facts the chain cannot show, largest first. They keep their effect on the bridge until answered.</Text>
         {questions.length === 0 ? (
@@ -357,7 +379,7 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         {r.conversions.length > 0 && (
           <>
             <Text style={s.h2} minPresenceAhead={60}>{`Conversions (${r.conversions.length})`}</Text>
-            <Text style={s.sub}>Matched against the verified token contracts. The FIFO lots move to the new token with their dates; no swap result is posted.</Text>
+            <Text style={s.sub}>Matched against the verified token contracts. The cost lots move to the new token with their dates; no swap result is posted.</Text>
             <Table
               cols={[{ h: "Date (UTC)", w: 11 }, { h: "Tx", w: 10 }, { h: "From", w: 17 }, { h: "To", w: 17 }, { h: "Rate", w: 9, r: true }, { h: "Value", w: 10, r: true }, { h: "Basis carried", w: 10, r: true }, { h: "Booking", w: 16 }]}
               rows={r.conversions.map((x) => [fmtDate(x.ts), tx(x.hash), `-${fmtQty(x.fromQty)} ${x.fromSymbol}`, `+${fmtQty(x.toQty)} ${x.toSymbol}`, fmtQty(x.rate), fmtUsd(x.valueUsd), x.basisUsd ? fmtUsd(x.basisUsd) : "-", BOOKING_LABEL[x.booking]])}
@@ -425,7 +447,7 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         )}
 
         <Text style={s.h2} minPresenceAhead={60}>{`Swaps (${r.swaps.length})`}</Text>
-        <Text style={s.sub}>Swap result = value received minus the FIFO cost of what was sold. Period basis means the opening balance at the start-date price.</Text>
+        <Text style={s.sub}>Swap result = value received minus the cost of what was sold, by the chosen cost basis method. Period basis means the opening balance at the start-date price.</Text>
         {r.swaps.length === 0 ? (
           <Text>No swaps in this period.</Text>
         ) : (
@@ -446,12 +468,12 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         )}
 
         <Text style={s.h2} minPresenceAhead={60}>{`External flows (${r.transfers.length})`}</Text>
-        <Text style={s.sub}>Kept out of the period value change. Inflows are labeled by evidence; outflows show FIFO cost and the price change since.</Text>
+        <Text style={s.sub}>Kept out of the period value change. Inflows are labeled by evidence; outflows show their cost basis and the price change since.</Text>
         {r.transfers.length === 0 ? (
           <Text>No external flows in this period.</Text>
         ) : (
           <Table
-            cols={[{ h: "Date (UTC)", w: 10 }, { h: "Tx", w: 9 }, { h: "Type", w: 17 }, { h: "Asset", w: 7 }, { h: "Qty", w: 10, r: true }, { h: "Value", w: 10, r: true }, { h: "Counterparty", w: 15 }, { h: "FIFO cost", w: 11, r: true }, { h: "Price change", w: 11, r: true }]}
+            cols={[{ h: "Date (UTC)", w: 10 }, { h: "Tx", w: 9 }, { h: "Type", w: 17 }, { h: "Asset", w: 7 }, { h: "Qty", w: 10, r: true }, { h: "Value", w: 10, r: true }, { h: "Counterparty", w: 15 }, { h: "Cost basis", w: 11, r: true }, { h: "Price change", w: 11, r: true }]}
             rows={r.transfers.map((t) => [fmtDate(t.ts), tx(t.hash), { t: t.categoryLabel, color: C.flow }, asset(t.asset, t.symbol), `${t.direction === "in" ? "+" : "-"}${fmtQty(t.qty)}`, fmtUsd(t.usd), `${shortAddr(t.counterparty)}${t.counterpartyType === "eoa" ? " (EOA)" : t.counterpartyType === "contract" ? " (contract)" : ""}`, t.basisUsd ? fmtUsd(t.basisUsd) : "-", t.holdingResultUsd ? signed(t.holdingResultUsd) : "-"])}
           />
         )}
@@ -506,6 +528,8 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
           </>
         )}
 
+        <TaxAppendix r={r} tx={tx} asset={asset} />
+
         <Text style={s.h2} minPresenceAhead={60}>Data coverage checks</Text>
         <Table
           cols={[{ h: "Check", w: 30 }, { h: "Status", w: 14 }, { h: "Detail", w: 56 }]}
@@ -536,6 +560,146 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         <Footer r={r} />
       </Page>
     </Document>
+  );
+}
+
+/** Tax summary on its own page right after page one, same rows as the screen and tax_summary.csv. */
+function TaxBlock({ r }: { r: Report }) {
+  const t = r.tax;
+  const fx = r.meta.fx !== null;
+  const multi = t.years.length > 1;
+  const per = (fx ? 2 : 1) * t.years.length;
+  const figW = 34;
+  const valW = (100 - figW) / per;
+  const cols: Col[] = [{ h: "Figure", w: figW }, ...t.years.flatMap((y) => [{ h: multi ? `${y.year} USD` : "USD", w: valW, r: true }, ...(fx ? [{ h: multi ? `${y.year} EUR` : "EUR", w: valW, r: true }] : [])])];
+  const rows: Cell[][] = taxSections(t, fx).flatMap((sec) => [
+    [{ t: sec.title.toUpperCase(), bold: true, muted: true }, ...Array.from({ length: per }, () => "")],
+    ...sec.rows.map((row): Cell[] => {
+      const count = row.values.reduce((a, v) => a + (v.count ?? 0), 0);
+      const bold = row.style === "total";
+      return [
+        { t: `${row.label}${count > 0 ? ` (${count})` : ""}`, bold, indent: row.style === "sub", muted: row.style === "sub" },
+        ...row.values.flatMap((v): Cell[] => {
+          const usd: Cell = row.signed ? signedCell(v.money.usd, "usd", { bold }) : { t: fmtUsd(v.money.usd), bold };
+          const eur: Cell = row.signed ? signedCell(v.money.eur, "eur", { bold }) : { t: eurNum(v.money.eur), bold };
+          return fx ? [usd, eur] : [usd];
+        }),
+      ];
+    }),
+  ]);
+  const realized = sumMoney(t.years.map((y) => y.realized.net));
+  const income = sumMoney(t.years.map((y) => y.incomeTotal));
+  const tiles: [string, string | null, string | null, boolean, string][] = [
+    ["Realized result on swaps", realized.usd, realized.eur, true, "value received minus the cost of the coins sold"],
+    ["Income received", income.usd, income.eur, false, "rewards, interest, fees and rebases when received"],
+    ["Unrealized at cutoff", t.cashOut.unrealized.usd, t.cashOut.unrealized.eur, true, `coins still held, at ${r.meta.endDate} prices`],
+    ["If you cash out at cutoff", t.cashOut.realizedPlusUnrealized.usd, t.cashOut.realizedPlusUnrealized.eur, true, "capital result, income on top"],
+  ];
+  const rateNote =
+    toNum(t.rateChanges.usd) !== 0
+      ? [`Wrapped staking and savings tokens changed in value by ${fmtUsd(t.rateChanges.usd, { sign: true })}${t.rateChanges.eur !== null ? ` (EUR ${eurNum(t.rateChanges.eur, { sign: true })})` : ""} through their conversion rate, without new units: part of the unrealized result, not income received.`]
+      : [];
+  // The disclaimer note repeats the subtitle; the other notes go right under it, so the page stays one page.
+  const notes = [...t.notes.filter((n) => !n.startsWith("Figures for a tax consultant")), ...rateNote];
+  return (
+    <View break>
+      <Text style={[s.h2, { marginTop: 0 }]}>Tax summary</Text>
+      <Text style={s.sub}>
+        {ascii(
+          `Figures for a tax consultant, per calendar year (UTC), in USD and in EUR at the ECB reference rate of each day. Not tax advice: no country rule is applied, so each line can be included or excluded. Cost basis: ${COST_METHOD_LABEL[t.method]}, ${t.basisFrom === "history" ? "from the full wallet history" : "start-date prices for coins held at the start"}.${multi ? ` ${t.years.map((y) => `${y.year}: ${y.from} to ${y.to}`).join(", ")}.` : ""}`,
+        )}
+      </Text>
+      {notes.map((n) => (
+        <Text key={n} style={[s.sub, { marginBottom: 2 }]}>
+          {ascii(`- ${n}`)}
+        </Text>
+      ))}
+      <View style={[s.kpiRow, { marginTop: 2, marginBottom: 6 }]}>
+        {tiles.map(([label, usd, eur, sign, sub]) => {
+          const n = toNum(usd);
+          return (
+            <View key={label} style={{ width: "25%", padding: 3 }}>
+              <View style={s.kpiBox}>
+                <Text style={s.kpiLabel}>{label}</Text>
+                <Text style={[s.kpiValue, sign && n !== 0 ? { color: n > 0 ? C.pos : C.neg } : {}]}>{ascii(fmtUsd(usd, { sign }))}</Text>
+                <Text style={s.kpiSub}>{ascii(`${eur !== null ? `EUR ${eurNum(eur, { sign })}, ` : ""}${sub}`)}</Text>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      <Table cols={cols} rows={rows} />
+      <View style={{ flexDirection: "row", marginTop: 8, marginHorizontal: -4 }} wrap={false}>
+        <View style={{ width: "50%", paddingHorizontal: 4 }}>
+          <Text style={[s.h2, { marginTop: 0, fontSize: 9 }]}>{`If everything were sold at the ${r.meta.endDate} prices`}</Text>
+          <Table
+            cols={[{ h: "Figure", w: fx ? 52 : 70 }, { h: "USD", w: fx ? 24 : 30, r: true }, ...(fx ? [{ h: "EUR", w: 24, r: true }] : [])]}
+            rows={cashOutRows(t).map((row) => {
+              const bold = row.style === "total";
+              const label: Cell = { t: row.label, bold, indent: row.style === "sub", muted: row.style === "sub" };
+              const usd: Cell = row.signed ? signedCell(row.money.usd, "usd", { bold }) : { t: fmtUsd(row.money.usd), bold };
+              const eur: Cell = row.signed ? signedCell(row.money.eur, "eur", { bold }) : { t: eurNum(row.money.eur), bold };
+              return fx ? [label, usd, eur] : [label, usd];
+            })}
+          />
+        </View>
+        <View style={{ width: "50%", paddingHorizontal: 4 }}>
+          <Text style={[s.h2, { marginTop: 0, fontSize: 9 }]}>Where the cost basis came from</Text>
+          {t.basisQuality.length === 0 ? (
+            <Text style={s.sub}>Nothing was disposed in the period.</Text>
+          ) : (
+            <Table
+              cols={[{ h: "Source", w: fx ? 46 : 60 }, { h: "Share", w: 12, r: true }, { h: "USD", w: fx ? 21 : 28, r: true }, ...(fx ? [{ h: "EUR", w: 21, r: true }] : [])]}
+              rows={basisQualityRows(t).map((b) => [b.label, fmtPct(b.share), fmtUsd(b.money.usd), ...(fx ? [eurNum(b.money.eur)] : [])])}
+            />
+          )}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** Disposals and income, one row per lot slice or event; the CSV files keep every row. */
+function TaxAppendix({ r, tx, asset }: { r: Report; tx: (h: string) => Cell; asset: (key: string, symbol: string) => Cell }) {
+  const fx = r.meta.fx !== null;
+  const d = r.disposals;
+  const inc = r.income;
+  const day = (ts: number | null) => (ts === null ? "n/a" : fmtDate(ts).slice(0, 10));
+  return (
+    <>
+      <Text style={s.h2} minPresenceAhead={60}>{`Disposals (${d.length} lot slices)`}</Text>
+      <Text style={s.sub}>
+        {d.length > MAX_TAX_ROWS
+          ? `First ${MAX_TAX_ROWS} rows shown. disposals.csv contains every row with proceeds, cost and gain in USD and EUR.`
+          : "Every lot slice that left the wallet, with its acquisition date and holding period. disposals.csv adds proceeds and cost in EUR."}
+      </Text>
+      {d.length > 0 && (
+        <Table
+          cols={[{ h: "Date (UTC)", w: 10 }, { h: "Tx", w: 8 }, { h: "Kind", w: 16 }, { h: "Asset", w: 7 }, { h: "Qty", w: 9, r: true }, { h: "Acquired", w: 8 }, { h: "Held", w: 9 }, { h: "Proceeds", w: 8, r: true }, { h: "Cost", w: 8, r: true }, { h: "Gain USD", w: 9, r: true }, ...(fx ? [{ h: "Gain EUR", w: 8, r: true }] : [])]}
+          rows={d.slice(0, MAX_TAX_ROWS).map((x) => [
+            fmtDate(x.ts),
+            tx(x.hash),
+            DISPOSAL_KIND_LABEL[x.kind],
+            asset(x.asset, x.symbol),
+            fmtQty(x.qty),
+            day(x.acquiredTs),
+            x.holdingDays === null ? HOLDING_TERM_LABEL.unknown.replace("Holding period ", "") : `${x.holdingDays} d, ${x.term === "long" ? "> 1 y" : "<= 1 y"}`,
+            fmtUsd(x.proceedsUsd),
+            fmtUsd(x.basisUsd),
+            signedCell(x.gainUsd, "usd"),
+            ...(fx ? [signedCell(x.gainEur, "eur")] : []),
+          ])}
+        />
+      )}
+      <Text style={s.h2} minPresenceAhead={60}>{`Income (${inc.length} events)`}</Text>
+      <Text style={s.sub}>{inc.length > MAX_TAX_ROWS ? `First ${MAX_TAX_ROWS} rows shown. income.csv contains every row.` : "Rewards, interest, fees and rebases valued when received; inflows to classify and borrow interest are listed too."}</Text>
+      {inc.length > 0 && (
+        <Table
+          cols={[{ h: "Date (UTC)", w: 12 }, { h: "Tx", w: 10 }, { h: "Kind", w: 26 }, { h: "Asset", w: 10 }, { h: "Qty", w: 14, r: true }, { h: "USD", w: fx ? 14 : 28, r: true }, ...(fx ? [{ h: "EUR", w: 14, r: true }] : [])]}
+          rows={inc.slice(0, MAX_TAX_ROWS).map((x) => [fmtDate(x.ts), tx(x.hash), INCOME_KIND_LABEL[x.kind], asset(x.asset, x.symbol), fmtQty(x.qty), fmtUsd(x.usd), ...(fx ? [eurNum(x.eur)] : [])])}
+        />
+      )}
+    </>
   );
 }
 

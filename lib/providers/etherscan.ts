@@ -144,16 +144,29 @@ export class Etherscan {
     }
   }
 
-  txlist(address: string, startBlock: number, endBlock: number, cache: boolean) {
-    return this.list<EsNormalTx>("txlist", address, startBlock, endBlock, cache);
+  txlist(address: string, startBlock: number, endBlock: number, cache: boolean, maxRows = Infinity) {
+    return this.list<EsNormalTx>("txlist", address, startBlock, endBlock, cache, [], maxRows);
   }
 
-  txlistInternal(address: string, startBlock: number, endBlock: number, cache: boolean) {
-    return this.list<EsInternalTx>("txlistinternal", address, startBlock, endBlock, cache);
+  /** Time of the wallet's first transaction, internal transaction or token transfer up to `endBlock`; null if none. */
+  async firstActivityTs(address: string, endBlock: number, cache: boolean): Promise<number | null> {
+    const first = async (action: string) => {
+      const rows = await this.call<{ timeStamp: string }[]>(
+        { module: "account", action, address, startblock: 0, endblock: endBlock, page: 1, offset: 1, sort: "asc" },
+        { cache },
+      );
+      return Array.isArray(rows) && rows[0] ? Number(rows[0].timeStamp) : null;
+    };
+    const ts = (await Promise.all(["txlist", "txlistinternal", "tokentx"].map(first))).filter((x): x is number => x !== null);
+    return ts.length > 0 ? Math.min(...ts) : null;
   }
 
-  tokentx(address: string, startBlock: number, endBlock: number, cache: boolean) {
-    return this.list<EsTokenTx>("tokentx", address, startBlock, endBlock, cache);
+  txlistInternal(address: string, startBlock: number, endBlock: number, cache: boolean, maxRows = Infinity) {
+    return this.list<EsInternalTx>("txlistinternal", address, startBlock, endBlock, cache, [], maxRows);
+  }
+
+  tokentx(address: string, startBlock: number, endBlock: number, cache: boolean, maxRows = Infinity) {
+    return this.list<EsTokenTx>("tokentx", address, startBlock, endBlock, cache, [], maxRows);
   }
 
   /**

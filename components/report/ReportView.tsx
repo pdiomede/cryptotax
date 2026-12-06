@@ -10,9 +10,11 @@ import { D } from "@/lib/decimal";
 import type { Report, RollRow } from "@/lib/types";
 import { useScrollSpy } from "@/lib/useScrollSpy";
 import { AddrLink, AssetLabel, Badge, Button, Empty, Flags, Qty, Section, TableWrap, TxLink, Usd, minus, usePaged } from "./ui";
+import { TaxSummary } from "./TaxSummary";
 import { ValueBridge } from "./ValueBridge";
 
 const NAV = [
+  ["tax", "Tax summary"],
   ["questions", "Open questions"],
   ["balances", "Balances"],
   ["rollforward", "Roll-forward"],
@@ -103,6 +105,16 @@ export function ReportView({ report }: { report: Report }) {
 
       <SectionMenu />
 
+      <TaxSummary
+        report={report}
+        actions={
+          <>
+            {csv("tax_summary", "CSV", "Download the tax summary as CSV, one row per figure and year")}
+            {csv("disposals", "Disposals CSV", "One row per lot slice disposed: dates, holding period, proceeds, cost and gain in USD and EUR")}
+            {csv("income", "Income CSV", "One row per income event, valued when received, in USD and EUR")}
+          </>
+        }
+      />
       <OpenQuestions report={report} csv={csv("review_items")} />
       <Balances report={report} csv={csv("balances")} csvExposures={csv("exposures", "Exposures CSV", "Download the exposure lines as CSV")} />
       <RollForward report={report} csv={csv("rollforward")} />
@@ -512,7 +524,7 @@ function Swaps({ report, csv }: { report: Report; csv: React.ReactNode }) {
     <Section
       id="swaps"
       title={`Swaps (${report.swaps.length})`}
-      subtitle="Trades: the wallet gave one or more priced assets and received others in the same transaction. Swap result = value received minus the FIFO cost of what was sold; period basis means the opening balance at the start-date price."
+      subtitle="Trades: the wallet gave one or more priced assets and received others in the same transaction. Swap result = value received minus the cost of what was sold, by the chosen cost basis method; period basis means the opening balance at the start-date price."
       actions={csv}
     >
       {report.swaps.length === 0 ? (
@@ -589,7 +601,7 @@ function Flows({ report, csv }: { report: Report; csv: React.ReactNode }) {
       id="flows"
       flow
       title={`External flows (${report.transfers.length})`}
-      subtitle="Money that entered or left the wallet without a trade. These are kept out of the period value change. Inflows are labeled by evidence; outflows show their FIFO cost and the price change since it."
+      subtitle="Money that entered or left the wallet without a trade. These are kept out of the period value change. Inflows are labeled by evidence; outflows show their cost basis and the price change since it."
       actions={csv}
     >
       {report.transfers.length === 0 ? (
@@ -607,7 +619,7 @@ function Flows({ report, csv }: { report: Report; csv: React.ReactNode }) {
                   <th className="r">Qty</th>
                   <th className="r">Value</th>
                   <th>Counterparty</th>
-                  <th className="r">FIFO cost</th>
+                  <th className="r">Cost basis</th>
                   <th className="r">Price change</th>
                 </tr>
               </thead>
@@ -855,7 +867,7 @@ function Staking({ report, csv, csvConversions }: { report: Report; csv: React.R
       {conv.length > 0 && (
         <div className="border-t border-line">
           <p className="px-4 pt-3 pb-3 text-xs text-ink-2 sm:px-5">
-            <span className="font-medium">Conversions ({conv.length}).</span> Stake, wrap, deposit and redeem transactions matched against the verified token contracts. The FIFO lots move to the new token with their dates; no swap result is posted.
+            <span className="font-medium">Conversions ({conv.length}).</span> Stake, wrap, deposit and redeem transactions matched against the verified token contracts. The cost lots move to the new token with their dates; no swap result is posted.
           </p>
           <TableWrap>
             <table className="data">

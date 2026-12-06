@@ -18,7 +18,7 @@ export function classificationStatus(r: Report): string {
 export type CoverageLevel = "Complete" | "Partial" | "Unavailable";
 
 /** Checks that describe the data itself (reconciliation and exclusions have their own status). */
-const DATA_CHECKS = new Set<CoverageCheck["key"]>(["period", "etherscan_lists", "beacon_withdrawals", "counterparty_check", "token_discovery", "balances", "prices", "positions_checked"]);
+const DATA_CHECKS = new Set<CoverageCheck["key"]>(["period", "etherscan_lists", "beacon_withdrawals", "counterparty_check", "token_discovery", "balances", "prices", "positions_checked", "intent_orders", "basis_history", "fx_rates"]);
 
 export function coverageStatus(r: Report): { level: CoverageLevel; gaps: CoverageCheck[] } {
   const checks = r.coverage.filter((c) => DATA_CHECKS.has(c.key));

@@ -48,6 +48,11 @@ export function normalize(walletAddress: string, raw: RawWalletData): Normalized
     }
   }
 
+  // Position in the block of transactions the wallet did not send (a solver's settlement):
+  // taken from their token transfers, so internal ETH in the same transaction sorts with them.
+  const tokenTxIndex = new Map<string, number>();
+  for (const t of raw.tokenTransfers) tokenTxIndex.set(lc(t.hash), Number(t.transactionIndex || 0));
+
   // Internal transactions (ETH sent by contracts, e.g. router payouts, unwraps).
   for (const itx of raw.internals) {
     if (itx.isError === "1") continue;
@@ -56,7 +61,7 @@ export function normalize(walletAddress: string, raw: RawWalletData): Normalized
     const value = BigInt(itx.value || "0");
     if (value === BigInt(0) || from === to) continue;
     const hash = lc(itx.hash);
-    const base = { hash, block: Number(itx.blockNumber), ts: Number(itx.timeStamp), txIndex: txMeta.get(hash)?.txIndex ?? 0, asset: ETH_KEY, source: "internal" as const };
+    const base = { hash, block: Number(itx.blockNumber), ts: Number(itx.timeStamp), txIndex: txMeta.get(hash)?.txIndex ?? tokenTxIndex.get(hash) ?? 0, asset: ETH_KEY, source: "internal" as const };
     if (to === w) movements.push({ ...base, delta: value, counterparty: from });
     else if (from === w) movements.push({ ...base, delta: -value, counterparty: to });
   }

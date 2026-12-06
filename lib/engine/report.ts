@@ -8,8 +8,13 @@ import { Etherscan } from "@/lib/providers/etherscan";
 import { bucket, fetchPrices } from "@/lib/providers/llama";
 import { balancesAt, counterpartyTypes, makeRpcClient, resolveEns, stakingReadsAt } from "@/lib/providers/rpc";
 import { APP_VERSION } from "@/lib/version";
-import type { AssetInfo, CounterpartyType, CoverageCheck, Report, Scope } from "@/lib/types";
+import { type FxSeries, loadEcbRates } from "@/lib/providers/ecb";
+import type { AssetInfo, CostMethod, CounterpartyType, CoverageCheck, Report, Scope } from "@/lib/types";
+import { SCHEMA_VERSION } from "@/lib/snapshot";
+import { type HistoryRun, cachedHistory, historyKey, storeHistory } from "./history";
+import type { Lot } from "./lots";
 import { groupAndClassify } from "./classify";
+import { applyIntents, intentCandidates, readReceipts } from "./intents";
 import { computeReport, type PriceBook, type PriceQuote } from "./compute";
 import { MAX_DISCOVERY_ROWS, discoverTokens, discoveryCoverage, isCandidate, splitByPrice, type ExcludedToken } from "./discovery";
 import { normalize } from "./normalize";
@@ -25,7 +30,29 @@ export interface ReportRequest {
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   scope: Scope;
+  /** Cost basis method (default FIFO). */
+  costMethod?: CostMethod;
 }
+
+/** Internal options: the cost basis history run is the same engine over the earlier period. */
+interface ReportOptions {
+  /** false: do not replay the history (the history run itself). */
+  history?: boolean;
+  /** Most rows per Etherscan list (the history run stops beyond it). */
+  maxRows?: number;
+  /** Filled with the closing lots of the run. */
+  captureLots?: { lots?: Map<string, Lot[]> };
+  /** EUR rates already loaded by the outer run. */
+  fx?: FxSeries | null;
+}
+
+/** Most rows per list in the history replay; a larger history falls back to start-date prices. */
+const MAX_HISTORY_ROWS = 20_000;
+
+const dayOf = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+const addDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+/** Error text without URLs (an RPC URL can carry an API key). */
+const safeMessage = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0].replace(/https?:\/\/\S+/g, "<url>").slice(0, 200);
 
 const MIN_PRICE_CONFIDENCE = 0.9;
 /** Most candidate tokens checked against the Morpho vault factories. */
@@ -36,7 +63,7 @@ function rpcUrlFrom(endpoint: string): string {
   return endpoint.startsWith("http") ? endpoint : `https://eth-mainnet.g.alchemy.com/v2/${endpoint}`;
 }
 
-export async function generateReport(req: ReportRequest): Promise<Report> {
+export async function generateReport(req: ReportRequest, opts: ReportOptions = {}): Promise<Report> {
   const es = new Etherscan(requireEnv("ETHERSCAN_API"), 1, Number(env("ETHERSCAN_RPS") || 3));
   const client = makeRpcClient(rpcUrlFrom(requireEnv("ALCHEMY_ENDPOINT")));
   const coverage: CoverageCheck[] = [];
@@ -76,9 +103,9 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
   const from = startBlock + 1;
   let beaconError: string | null = null;
   const [txs, internals, tokenTransfers, beacon, startBlockHash, endBlockHash] = await Promise.all([
-    es.txlist(w, from, endBlock, settled),
-    es.txlistInternal(w, from, endBlock, settled),
-    es.tokentx(w, from, endBlock, settled),
+    es.txlist(w, from, endBlock, settled, opts.maxRows),
+    es.txlistInternal(w, from, endBlock, settled, opts.maxRows),
+    es.tokentx(w, from, endBlock, settled, opts.maxRows),
     es.beaconWithdrawals(w, from, endBlock, settled).catch((err: Error) => {
       beaconError = err.message;
       return [];
@@ -314,8 +341,78 @@ export async function generateReport(req: ReportRequest): Promise<Report> {
 
   const groups = groupAndClassify(n, { ...classifyCtx, counterpartyType });
 
+  // ---------- Intent swaps: link CoW Swap ETH orders, name the venue of solver fills ----------
+  const intentHashes = intentCandidates(groups, w);
+  const settledHash = new Set(groups.filter((g) => g.ts < now - 3600).map((g) => g.hash));
+  const { receipts, capped: receiptsCapped } = intentHashes.length > 0 ? await readReceipts(client, intentHashes, (h) => settledHash.has(h)) : { receipts: new Map(), capped: 0 };
+  coverage.push(applyIntents(groups, receipts, w, receiptsCapped));
+
+  // ---------- Cost basis from the full wallet history, EUR rates ----------
+  const costMethod: CostMethod = req.costMethod ?? "fifo";
+  const firstTs = opts.history === false ? null : await es.firstActivityTs(w, startBlock, startTs < now - 3600);
+  const firstDay = firstTs !== null ? dayOf(firstTs) : null;
+  const fx = opts.fx !== undefined ? opts.fx : await loadEcbRates(firstDay && firstDay < req.startDate ? firstDay : req.startDate, dayOf(endTs), settled);
+  let openingLots: Map<string, Lot[]> | undefined;
+  if (opts.history !== false) {
+    const label = "Cost basis from the full wallet history";
+    if (firstDay === null || firstDay >= req.startDate) {
+      openingLots = new Map();
+      coverage.push({ key: "basis_history", label, status: "skipped", detail: "No activity before the start date", count: 0, messages: [] });
+    } else {
+      const until = addDays(req.startDate, -1);
+      // The replayed window is settled: its closing lots are cached (only with EUR rates, so a
+      // run without them never fixes missing EUR costs in the cache).
+      const cacheable = !!fx && Date.parse(`${until}T23:59:59Z`) / 1000 < now - 3600;
+      const key = historyKey({ wallet: w, scope: req.scope, method: costMethod, from: firstDay, to: until, version: APP_VERSION, schema: SCHEMA_VERSION });
+      try {
+        let run: HistoryRun | undefined = cacheable ? await cachedHistory(key) : undefined;
+        if (!run) {
+          const capture: { lots?: Map<string, Lot[]> } = {};
+          const hist = await generateReport(
+            { address: w, startDate: firstDay, endDate: until, scope: req.scope, costMethod },
+            { history: false, maxRows: MAX_HISTORY_ROWS, captureLots: capture, fx },
+          );
+          run = { lots: capture.lots ?? new Map(), txCount: hist.summary.txCount, assetsReconciled: hist.summary.assetsReconciled, assetsTracked: hist.summary.assetsTracked };
+          if (cacheable) await storeHistory(key, run);
+        }
+        openingLots = run.lots;
+        const s = run;
+        const ok = s.assetsReconciled === s.assetsTracked;
+        coverage.push({
+          key: "basis_history",
+          label,
+          status: ok ? "complete" : "partial",
+          detail: `Replayed ${firstDay} to ${until}: ${s.txCount} transactions, ${s.assetsReconciled} of ${s.assetsTracked} assets reconcile`,
+          count: s.txCount,
+          messages: ok ? [] : ["Some assets do not reconcile in the history before the start: their opening lots are topped up or trimmed to the on-chain balance, and the top-up uses the start-date price."],
+        });
+      } catch (err) {
+        coverage.push({
+          key: "basis_history",
+          label,
+          status: "partial",
+          detail: "History could not be replayed",
+          count: null,
+          messages: [`The wallet's history before the start could not be replayed (${safeMessage(err)}): opening lots use the start-date price.`],
+        });
+      }
+    }
+    coverage.push({
+      key: "fx_rates",
+      label: "EUR/USD reference rates (ECB)",
+      status: fx ? "complete" : "unavailable",
+      detail: fx ? `${fx.count} daily fixings loaded` : "Could not be loaded",
+      count: fx?.count ?? null,
+      messages: fx ? [] : ["The ECB EUR/USD rates could not be loaded: the tax figures show USD only."],
+    });
+  }
+
   return computeReport({
     scope: req.scope,
+    costMethod,
+    fx: fx ? (ts: number) => fx.usdPerEur(ts) : undefined,
+    openingLots,
+    captureLots: opts.captureLots,
     meta: {
       version: APP_VERSION,
       generatedAt: new Date().toISOString(),

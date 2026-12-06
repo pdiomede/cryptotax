@@ -1,4 +1,4 @@
-import type { Category } from "@/lib/types";
+import type { Category, CostMethod, DisposalKind, HoldingTerm, IncomeKind, LotSource } from "@/lib/types";
 
 export const CATEGORY_LABEL: Record<Category, string> = {
   SWAP: "Swap",
@@ -9,6 +9,7 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   REPAY: "Repay",
   POSITION: "Position change",
   REBALANCE: "Range rebalancing",
+  ORDER: "ETH order (held until filled)",
   TRANSFER_IN: "Transfer in",
   TRANSFER_OUT: "Transfer out",
   INFLOW_CONTRACT: "Inflow from contract",
@@ -29,6 +30,7 @@ export const GAS_GROUP_LABEL: Record<Category, string> = {
   REPAY: "Lending and positions",
   POSITION: "Lending and positions",
   REBALANCE: "Lending and positions",
+  ORDER: "Swaps",
   TRANSFER_IN: "Transfers",
   TRANSFER_OUT: "Transfers",
   INFLOW_CONTRACT: "Contract inflows and outflows",
@@ -74,6 +76,9 @@ export const FLAG = {
   priceMissing: "USD price missing; valued at 0",
   boughtUnpriced: "Bought leg has no price; proceeds valued at the sold leg",
   cpUnknown: "Counterparty type not checked",
+  solverPaid: "No gas paid by the wallet: a solver or filler sent the transaction and its fee is inside the price",
+  orderOpen: "CoW Swap ETH order not filled or refunded by the cutoff: counted as an outflow until it settles",
+  orderFillOutside: "Possible fill of a CoW Swap ETH order placed before the start: the ETH left the wallet in an earlier period",
 } as const;
 
 /** Categories that are external flows (deposits and withdrawals), shown in the flow color. */
@@ -105,6 +110,7 @@ export const PERIOD_CHANGE_LABEL = "Period value change after external and scope
 /** Swap result label by the basis of what was sold. */
 export const SWAP_RESULT_LABEL = {
   period: "Swap result vs. period basis",
+  history: "Swap result vs. historical cost",
   "in-period": "Swap result (in-period basis)",
   mixed: "Swap result (mixed basis)",
   none: "Swap result (no tracked basis)",
@@ -145,3 +151,47 @@ export const BOOKING_LABEL = {
   scope_flow: "Moves value in or out of scope",
   out_of_scope: "Outside the scope",
 } as const;
+
+// ---------- Tax summary (legislation-neutral) ----------
+
+export const COST_METHOD_LABEL: Record<CostMethod, string> = { fifo: "FIFO", lifo: "LIFO", average: "Average cost" };
+
+export const COST_METHOD_TEXT: Record<CostMethod, string> = {
+  fifo: "First in, first out: a sale uses the oldest coins first.",
+  lifo: "Last in, first out: a sale uses the newest coins first.",
+  average: "Average cost: every coin of an asset carries the average cost of the holding.",
+};
+
+export const DISPOSAL_KIND_LABEL: Record<DisposalKind, string> = {
+  swap_to_stable: "Crypto sold for stablecoins",
+  swap_to_crypto: "Crypto swapped for crypto",
+  stable_to_crypto: "Stablecoins swapped for crypto",
+  conversion_out_of_scope: "Converted to a token outside the totals",
+  repay: "Used to repay a loan",
+  gas: "Spent on gas",
+  transfer_out: "Sent to another address",
+  contract_outflow: "Sent to a contract",
+};
+
+export const HOLDING_TERM_LABEL: Record<HoldingTerm, string> = {
+  short: "Held up to 1 year",
+  long: "Held over 1 year",
+  unknown: "Holding period unknown",
+};
+
+export const INCOME_KIND_LABEL: Record<IncomeKind, string> = {
+  staking_rewards: "Staking rewards",
+  interest: "Lending interest",
+  lp_fees: "Liquidity pool fees",
+  rebase: "Rebase rewards (stETH, eETH)",
+  unresolved_inflow: "Inflows to classify",
+  interest_expense: "Borrow interest paid",
+};
+
+export const BASIS_SOURCE_LABEL: Record<LotSource, string> = {
+  acquired: "Bought or swapped in the wallet",
+  received: "Received from outside, value at receipt",
+  income: "Income, value when received",
+  period: "Start-date price, no history",
+  unknown: "No lots found, zero cost",
+};
