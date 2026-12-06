@@ -49,6 +49,7 @@ All notable changes to this project are documented in this file. One version per
 - `tax_summary.csv`, `disposals.csv` (one row per lot slice) and `income.csv` (CSV schema v6).
 - CoW Swap ETH orders linked from placement to fill or refund and booked as one swap; `intent_orders` coverage check.
 - UniswapX, 1inch Fusion and CoW Swap EthFlow venues; solver fills note that the wallet paid no gas.
+- 1inch limit orders that pay a fee through the FeeTaker are named "1inch Limit Order (fee)".
 - AI ZIP Export: the report JSON plus `AI_GUIDE.md`, a guide generated for the report that explains every field, how the figures tie together and the data limits, for analysis with an AI assistant.
 - Lot book at opening and cutoff (cost, acquired date, holding period, unrealized gain) and the daily ECB rates in the JSON, with `lots.csv` and `fx_rates.csv` (schema v7).
 - CSS icons on the AI ZIP, CSV ZIP and PDF export buttons.

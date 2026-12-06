@@ -111,13 +111,15 @@ export const INTENTS = {
     protocol: "1inch Fusion",
     /** Name of a Limit Order Protocol fill with no Fusion evidence: plain limit orders run on it too. */
     limitOrder: "1inch Limit Order",
+    /** Name of a fill of an order whose post-interaction is a FeeTaker: a limit order paying a fee in the taker asset. */
+    feeOrder: "1inch Limit Order (fee)",
     /**
      * Fusion settlements, oldest first: the post-interaction target of a Fusion order's extension.
      * They emit no event: a receipt shows one only in the transfers it routes (fees and the payout).
      * 0x2ad5 is in the fusion-protocol README; the others are verified on Etherscan (Settlement or
      * SimpleSettlement, built for this Limit Order Protocol with WETH and a 1inch access token, owned
      * by the 1inch owner or deployer) and are the targets of real Fusion fills in their period.
-     * Not Fusion: the Fusion+ EscrowFactory (cross-chain) and the plain FeeTaker extension.
+     * Not Fusion: the Fusion+ EscrowFactory (cross-chain) and the plain FeeTaker extension below.
      */
     settlements: [
       "0xfb2809a5314473e1165f6b58018e20ed8f07b840",
@@ -125,6 +127,12 @@ export const INTENTS = {
       "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5",
       "0x399740157391a9f1bf4e9921a8834f9bc8f2678e",
     ],
+    /**
+     * FeeTaker extensions ("collecting fee in takerAsset", limit-order-protocol): verified on Etherscan,
+     * built for this Limit Order Protocol with WETH and the 1inch resolver access token, owned by the
+     * 1inch owner; the post-interaction target of real fills since 2025.
+     */
+    feeTakers: ["0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e"],
     limitOrderProtocol: "0x111111125421ca6dc452d289314280a0f8842a65",
   },
 } as const;

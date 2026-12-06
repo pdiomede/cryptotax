@@ -5,9 +5,9 @@ import { ETH_KEY, WETH_ADDRESS } from "@/lib/config/tokens";
 import { D } from "@/lib/decimal";
 import { groupAndClassify } from "@/lib/engine/classify";
 import { computeReport } from "@/lib/engine/compute";
-import { applyIntents, COW_DOMAIN_SEPARATOR, cowOrderUid, intentCandidates, readReceipts, type CowOrder, type FusionInputs, type ReceiptLog, type Receipts } from "@/lib/engine/intents";
+import { applyIntents, COW_DOMAIN_SEPARATOR, cowOrderUid, intentCandidates, readReceipts, type CowOrder, type LopKinds, type ReceiptLog, type Receipts } from "@/lib/engine/intents";
 import { normalize } from "@/lib/engine/normalize";
-import { lopOrderHash, ORDER_FILLED, walletOrderIsFusion } from "@/lib/engine/oneinch";
+import { lopOrderHash, ORDER_FILLED, walletOrderKind } from "@/lib/engine/oneinch";
 import { FLAG } from "@/lib/labels";
 import type { CounterpartyType, EsInternalTx, EsNormalTx, EsTokenTx, RawWalletData } from "@/lib/types";
 import { END_TS, EOA, START_TS, USDC, W, coreAssets, prices } from "./fixtures";
@@ -99,13 +99,13 @@ const receipts = (): Receipts =>
     ["0xf", [{ address: REACTOR, topics: [ZERO32], data: "0x" }]],
   ]);
 
-function build(rc: Receipts = receipts(), fusionInput?: FusionInputs) {
+function build(rc: Receipts = receipts(), lopKinds?: LopKinds) {
   const assets = coreAssets();
   const n = normalize(W, wallet());
   const universe = new Set(assets.keys());
   const groups = groupAndClassify(n, { wallet: W, universe, symbolOf: (k) => assets.get(k)?.symbol ?? "?", counterpartyType: cpType });
   const candidates = intentCandidates(groups, W);
-  const coverage = applyIntents(groups, rc, W, { fusionInput });
+  const coverage = applyIntents(groups, rc, W, { lopKinds });
   const gas = BigInt(4) * BigInt(10) ** BigInt(15);
   const report = computeReport({
     scope: "core",
@@ -307,10 +307,10 @@ describe("DeFi fix: CoW Swap ETH orders outside the wallet's view", () => {
 });
 
 describe("DeFi fix: venues of third-party fills", () => {
-  const venueOf = (logs: ReceiptLog[], fusionInput?: FusionInputs) => {
+  const venueOf = (logs: ReceiptLog[], lopKinds?: LopKinds) => {
     const rc = receipts();
     rc.set("0xf", logs);
-    return build(rc, fusionInput).report.swaps.find((s) => s.hash === "0xf")!.venue;
+    return build(rc, lopKinds).report.swaps.find((s) => s.hash === "0xf")!.venue;
   };
   const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as Hex;
   const word = (a: string) => `0x${"0".repeat(24)}${a.slice(2).toLowerCase()}` as Hex;
@@ -329,7 +329,7 @@ describe("DeFi fix: venues of third-party fills", () => {
     expect(venueOf([filled, payout])).toBe("1inch Fusion");
     // A settlement paying someone else in the same transaction is another maker's Fusion order.
     const other: ReceiptLog = { address: USDC, topics: [TRANSFER, word(INTENTS.fusion.settlements[3]), word(EOA)], data: "0x" };
-    expect(venueOf([filled, other], new Map([["0xf", false]]))).toBe("1inch Limit Order");
+    expect(venueOf([filled, other], new Map([["0xf", "plain" as const]]))).toBe("1inch Limit Order");
   });
 });
 
@@ -338,10 +338,10 @@ describe("1inch Fusion from the transaction input", () => {
   const SETTLE = INTENTS.fusion.settlements[3];
   const MAKER_B = "0x7777777777777777777777777777777777777777";
   const filled: ReceiptLog = { address: ROUTER, topics: [ZERO32], data: "0x" };
-  const swapOf = (fusionInput: FusionInputs) => {
+  const swapOf = (lopKinds: LopKinds) => {
     const rc = receipts();
     rc.set("0xf", [filled]);
-    const { report, coverage } = build(rc, fusionInput);
+    const { report, coverage } = build(rc, lopKinds);
     return { venue: report.swaps.find((s) => s.hash === "0xf")!.venue, coverage };
   };
 
@@ -381,8 +381,8 @@ describe("1inch Fusion from the transaction input", () => {
   const plainOf = (w: string) => makeOrder(w, null, 12);
 
   it("names a fill Fusion when the wallet's order carries the Fusion settlement, even with no settlement transfer", () => {
-    expect(swapOf(new Map([["0xf", true]])).venue).toBe("1inch Fusion");
-    expect(swapOf(new Map([["0xf", false]])).venue).toBe("1inch Limit Order");
+    expect(swapOf(new Map([["0xf", "fusion" as const]])).venue).toBe("1inch Fusion");
+    expect(swapOf(new Map([["0xf", "plain" as const]])).venue).toBe("1inch Limit Order");
   });
 
   it("keeps the limit order name and marks the check partial when the wallet's order could not be checked", () => {
@@ -396,33 +396,59 @@ describe("1inch Fusion from the transaction input", () => {
     // Another maker's Fusion order and the wallet's plain order: the input names the settlement, the wallet's order does not.
     const a = [fusionOf(MAKER_B), plainOf(W)];
     const batchA = encodeFunctionData({ abi: LOP, functionName: "settleBatch", args: [a.map(fill)] });
-    expect(walletOrderIsFusion(batchA, a.map(orderFilled), W)).toBe(false);
-    expect(walletOrderIsFusion(batchA, a.map(orderFilled), MAKER_B)).toBe(true);
+    expect(walletOrderKind(batchA, a.map(orderFilled), W)).toBe("plain");
+    expect(walletOrderKind(batchA, a.map(orderFilled), MAKER_B)).toBe("fusion");
     // The other way round.
     const b = [plainOf(MAKER_B), fusionOf(W)];
     const batchB = encodeFunctionData({ abi: LOP, functionName: "settleBatch", args: [b.map(fill)] });
-    expect(walletOrderIsFusion(batchB, b.map(orderFilled), W)).toBe(true);
+    expect(walletOrderKind(batchB, b.map(orderFilled), W)).toBe("fusion");
   });
 
   it("finds the extension when a resolver passes the order in its own layout, and checks it against the salt", () => {
     const o = fusionOf(W);
     const own = encodeFunctionData({ abi: LOP, functionName: "settleOwn", args: [BigInt(7), o.tuple, "0x", BigInt(0), usdc(100), o.ext!] });
-    expect(walletOrderIsFusion(own, [orderFilled(o)], W)).toBe(true);
+    expect(walletOrderKind(own, [orderFilled(o)], W)).toBe("fusion");
     // An extension that does not hash to the salt is not the order's: it proves nothing.
     const forged = { ...o, tuple: [o.tuple[0] ^ one, ...o.tuple.slice(1)] as unknown as Built["tuple"] };
     const hash = lopOrderHash(forged.tuple.map((v) => v.toString(16).padStart(64, "0")));
     const other = plainOf(MAKER_B);
     const input = encodeFunctionData({ abi: LOP, functionName: "settleBatch", args: [[fill({ ...forged, hash }), fill(other)]] });
-    expect(walletOrderIsFusion(input, [orderFilled({ ...forged, hash }), orderFilled(other)], W)).toBe(null);
+    expect(walletOrderKind(input, [orderFilled({ ...forged, hash }), orderFilled(other)], W)).toBe(null);
   });
 
   it("falls back to the whole input only for a single fill; an undecoded batch stays unchecked", () => {
     const named = `0xdeadbeef${"00".repeat(12)}${SETTLE.slice(2)}`;
     const x = plainOf(MAKER_B);
     const y = plainOf(EOA);
-    expect(walletOrderIsFusion(named, [orderFilled(x)], W)).toBe(true);
-    expect(walletOrderIsFusion("0xdeadbeef", [orderFilled(x)], W)).toBe(false);
-    expect(walletOrderIsFusion(named, [orderFilled(x), orderFilled(y)], W)).toBe(null);
+    expect(walletOrderKind(named, [orderFilled(x)], W)).toBe("fusion");
+    expect(walletOrderKind("0xdeadbeef", [orderFilled(x)], W)).toBe("plain");
+    expect(walletOrderKind(named, [orderFilled(x), orderFilled(y)], W)).toBe(null);
+  });
+
+  it("labels a fill of the wallet's FeeTaker order as a limit order with a fee, also inside a batch", async () => {
+    const FEE_TAKER = "0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e";
+    const feeOrder = makeOrder(W, extension(FEE_TAKER), 13);
+    const batch = [fusionOf(MAKER_B), feeOrder];
+    const transfer = keccak256(toHex("Transfer(address,address,uint256)"));
+    const pad = (a: string) => `0x${"0".repeat(24)}${a.slice(2)}`;
+    const logsOf: Record<string, ReceiptLog[]> = {
+      "0x01": batch.map(orderFilled), // another maker's Fusion order and the wallet's FeeTaker order
+      "0x02": [orderFilled(feeOrder), { address: USDC, topics: [transfer, pad(FEE_TAKER), pad(W)], data: "0x" }], // paid by the FeeTaker
+    };
+    const inputs: Record<string, string> = { "0x01": encodeFunctionData({ abi: LOP, functionName: "settleBatch", args: [batch.map(fill)] }), "0x02": fill(feeOrder) };
+    const client = {
+      getTransactionReceipt: async ({ hash }: { hash: string }) => ({ logs: logsOf[hash].map((l) => ({ ...l, data: l.data as Hex })) }),
+      getTransaction: async ({ hash }: { hash: string }) => ({ input: inputs[hash] }),
+    };
+    const venues: string[] = [];
+    for (const h of ["0x01", "0x02"]) {
+      const { receipts: rc0, lopKinds: kindsRead } = await readReceipts(client as never, [h], () => false, W);
+      const rc = receipts();
+      rc.set("0xf", rc0.get(h)!);
+      const kinds: LopKinds = new Map([...kindsRead].map(([, v]) => ["0xf", v]));
+      venues.push(build(rc, kinds).report.swaps.find((s) => s.hash === "0xf")!.venue!);
+    }
+    expect(venues).toEqual(["1inch Limit Order (fee)", "1inch Limit Order (fee)"]);
   });
 
   it("reads the input only for 1inch fills no settlement paid to the wallet", async () => {
@@ -444,8 +470,8 @@ describe("1inch Fusion from the transaction input", () => {
         return { input: inputs[hash] };
       },
     };
-    const { fusionInput } = await readReceipts(client as never, Object.keys(logsOf), () => false, W);
+    const { lopKinds: kindsRead } = await readReceipts(client as never, Object.keys(logsOf), () => false, W);
     expect([...new Set(asked)].sort()).toEqual(["0x01", "0x02", "0x05"]);
-    expect(Object.fromEntries(fusionInput)).toEqual({ "0x01": false, "0x02": true, "0x05": null });
+    expect(Object.fromEntries(kindsRead)).toEqual({ "0x01": "plain", "0x02": "fusion", "0x05": null });
   });
 });

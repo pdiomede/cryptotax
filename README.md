@@ -15,7 +15,7 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 - **Value bridge**: external flows (inflows split by evidence) separated from the period value change.
 - **Tax summary** per calendar year, in USD and EUR (ECB rate): realized gains and losses split by kind and holding period, income, costs, outflows with unknown treatment, and what a full cash-out at cutoff would realize. Legislation-neutral, for a tax consultant.
 - **Cost basis** replayed from the wallet's full history, with FIFO, LIFO or average cost.
-- **Swaps** with venue, cost basis and a result labeled by basis. Intent swaps too: CoW Swap (including ETH orders filled later), UniswapX and 1inch (Fusion and limit orders).
+- **Swaps** with venue, cost basis and a result labeled by basis. Intent swaps too: CoW Swap (including ETH orders filled later), UniswapX and 1inch (Fusion and limit orders, with or without a fee).
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
 - **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
 - **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence (a drop with the share rate, such as slashing, is a loss, not income), rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.

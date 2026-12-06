@@ -1,11 +1,17 @@
 import { concat, encodeAbiParameters, keccak256, toHex, type Hex } from "viem";
 import { INTENTS } from "@/lib/config/positions";
 
-// 1inch Limit Order Protocol v4 (inside Aggregation Router v6): tell a Fusion fill of the wallet's
-// own order from a plain limit order, even when a resolver fills several orders in one transaction.
+// 1inch Limit Order Protocol v4 (inside Aggregation Router v6): tell what kind of order of the
+// wallet's was filled (Fusion, a limit order with a fee, or a plain limit order), even when a
+// resolver fills several orders in one transaction.
 
 const FUSION = INTENTS.fusion;
 const SETTLEMENTS = new Set<string>(FUSION.settlements);
+const FEE_TAKERS = new Set<string>(FUSION.feeTakers);
+
+/** Kind of a 1inch order, from its post-interaction target: a Fusion settlement, a FeeTaker, or neither. */
+export type LopKind = "fusion" | "fee" | "plain";
+const kindOf = (target: string | null | undefined): LopKind => (target && SETTLEMENTS.has(target) ? "fusion" : target && FEE_TAKERS.has(target) ? "fee" : "plain");
 const MASK160 = (BigInt(1) << BigInt(160)) - BigInt(1);
 const MASK32 = BigInt(0xffffffff);
 const MASK24 = BigInt(0xffffff);
@@ -53,11 +59,19 @@ export const isLopFill = (logs: Log[]) => logs.some((l) => l.address.toLowerCase
 const filledHashes = (logs: Log[]) =>
   logs.filter((l) => l.address.toLowerCase() === FUSION.limitOrderProtocol && l.topics[0]?.toLowerCase() === ORDER_FILLED).map((l) => `0x${l.data.slice(2, 66).toLowerCase()}`);
 
-/** A Fusion settlement paid this wallet (fees routed through it): its own Fusion payout. */
-export function settlementPaysWallet(logs: Log[], wallet: string): boolean {
-  const from = new Set([...SETTLEMENTS].map(word));
+/**
+ * Kind shown by a payout to this wallet from a Fusion settlement or a FeeTaker (fees are routed
+ * through them, so they pay the maker), or null when neither paid it.
+ */
+export function paidKind(logs: Log[], wallet: string): LopKind | null {
   const to = word(wallet);
-  return logs.some((l) => l.topics[0]?.toLowerCase() === TRANSFER && from.has(l.topics[1]?.toLowerCase() ?? "") && l.topics[2]?.toLowerCase() === to);
+  for (const l of logs) {
+    if (l.topics[0]?.toLowerCase() !== TRANSFER || l.topics[2]?.toLowerCase() !== to) continue;
+    const from = `0x${(l.topics[1] ?? "").slice(26).toLowerCase()}`;
+    if (SETTLEMENTS.has(from)) return "fusion";
+    if (FEE_TAKERS.has(from)) return "fee";
+  }
+  return null;
 }
 
 /** Post-interaction target of an extension: field 7 of the packed fields after the 32-byte offsets word. */
@@ -137,17 +151,20 @@ export function walletOrders(rawInput: string, logs: Log[], wallet: string): Wal
   return found;
 }
 
-const isSettlement = (a: string | null | undefined) => !!a && SETTLEMENTS.has(a);
-
 /**
- * Whether the wallet's own order filled in this transaction is a 1inch Fusion order (its
- * post-interaction target is a Fusion settlement), read from the transaction input. When the order
- * cannot be decoded, a transaction with a single fill falls back to whether the input names a
- * settlement anywhere; with several fills (a resolver batch) it stays null.
+ * Kind of the wallet's own order filled in this transaction, read from the transaction input (several
+ * orders of the wallet of different kinds: a plain limit order). When the order cannot be decoded, a
+ * transaction with a single fill falls back to which known contract the input names anywhere; with
+ * several fills (a resolver batch) it stays null.
  */
-export function walletOrderIsFusion(rawInput: string, logs: Log[], wallet: string): boolean | null {
+export function walletOrderKind(rawInput: string, logs: Log[], wallet: string): LopKind | null {
   const found = walletOrders(rawInput, logs, wallet);
-  if (found.length > 0 && found.every((f) => f.target !== undefined)) return found.every((f) => isSettlement(f.target));
+  if (found.length > 0 && found.every((f) => f.target !== undefined)) {
+    const kinds = new Set(found.map((f) => kindOf(f.target)));
+    return kinds.size === 1 ? [...kinds][0] : "plain";
+  }
+  if (new Set(filledHashes(logs)).size > 1) return null;
   const input = rawInput.toLowerCase();
-  return new Set(filledHashes(logs)).size <= 1 ? [...SETTLEMENTS].some((a) => input.includes(a.slice(2))) : null;
+  const names = (set: Set<string>) => [...set].some((a) => input.includes(a.slice(2)));
+  return names(SETTLEMENTS) ? "fusion" : names(FEE_TAKERS) ? "fee" : "plain";
 }

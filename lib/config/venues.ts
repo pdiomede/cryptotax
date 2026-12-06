@@ -42,6 +42,7 @@ export const VENUES: Record<string, string> = {
   "0xabd4e5fb590aa132749bbf2a04ea57efbaac399e": "1inch Fusion",
   "0x2ad5004c60e16e54d5007c80ce329adde5b51ef5": "1inch Fusion",
   "0x399740157391a9f1bf4e9921a8834f9bc8f2678e": "1inch Fusion",
+  "0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e": "1inch Limit Order (fee)",
 };
 
 export function venueName(address: string | null | undefined): string | null {

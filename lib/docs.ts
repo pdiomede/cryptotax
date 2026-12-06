@@ -158,7 +158,7 @@ export const DOCS: DocSection[] = [
     title: "Swaps",
     blocks: [
       { p: "Every trade with venue, sold and bought legs, USD value, effective price, cost basis and swap result. The result says which lots it used: historical cost (lots from before the start), period basis (the start-date price), in-period lots, or a mix. With no price on either side, no result is posted and the cost basis carries to what was received." },
-      { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch (Fusion and limit orders). No gas is charged when a solver sent the transaction." },
+      { p: "Intent swaps count too: CoW Swap (an ETH order is placed in one transaction and filled later by a solver; the app links the two and books one swap), UniswapX and 1inch (Fusion and limit orders, with or without a fee). No gas is charged when a solver sent the transaction." },
     ],
   },
   {
