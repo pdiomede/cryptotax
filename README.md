@@ -129,3 +129,4 @@ pnpm test
 - Staking withdrawals are split by amount; the validator's status is not checked.
 - Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a deposit through a router and an sUSDe cooldown (burn, then unstake from the silo) stay swaps or contract flows.
 - Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. A position NFT held by a staking or lending contract is listed as unsupported custody, not counted. Up to 40 Uniswap v3 positions per report.
+- CoW Swap ETH orders filled together in one settlement, or paying another address, stay flagged contract flows.

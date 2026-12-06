@@ -19,12 +19,17 @@ async function retry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
     try {
       return await fn();
     } catch (e) {
-      // A revert (a burned NFT, a missing function) is an answer, not a transient failure.
-      if (i >= attempts || /revert/i.test(String((e as Error)?.message ?? ""))) throw e;
+      // A revert (a burned NFT, a missing function) or no code at the block is an answer, not a transient failure.
+      if (i >= attempts || isRevert(e) || isNoCode(e)) throw e;
       await new Promise((r) => setTimeout(r, 300 * i));
     }
   }
 }
+
+const errText = (e: unknown) => String((e as Error)?.message ?? e ?? "");
+const isRevert = (e: unknown) => /revert/i.test(errText(e));
+/** The contract has no code at the block (not deployed yet): viem's zero-data error. */
+const isNoCode = (e: unknown) => /returned no data \("0x"\)/.test(errText(e));
 
 async function inChunks<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
@@ -84,10 +89,12 @@ export async function morphoVaults(client: Client, keys: string[], block: number
     retry(() => client.readContract({ address: address as `0x${string}`, abi: VAULT_ABI, functionName, args, blockNumber } as never) as Promise<T>);
   const found = await inChunks(keys, 10, async (k): Promise<VaultInfo | null> => {
     try {
+      // A factory with no code at the block (deployed later) created no vault yet; any other failure counts as failed.
+      const factory = (address: string, fn: string) => read<boolean>(address, fn, [k]).catch((e) => (isNoCode(e) ? false : Promise.reject(e)));
       const [v10, v11, v2] = await Promise.all([
-        read<boolean>(MORPHO.metaMorphoFactories[0], "isMetaMorpho", [k]),
-        read<boolean>(MORPHO.metaMorphoFactories[1], "isMetaMorpho", [k]),
-        read<boolean>(MORPHO.vaultV2Factory, "isVaultV2", [k]).catch(() => false),
+        factory(MORPHO.metaMorphoFactories[0], "isMetaMorpho"),
+        factory(MORPHO.metaMorphoFactories[1], "isMetaMorpho"),
+        factory(MORPHO.vaultV2Factory, "isVaultV2"),
       ]);
       if (!v10 && !v11 && !v2) return null;
       const asset = lc(await read<string>(k, "asset"));
@@ -192,8 +199,8 @@ export async function morphoReadsAt(
 /** Decimals and symbol of a token (for synthetic position labels). */
 export async function tokenMeta(client: Client, address: string): Promise<{ decimals: number; symbol: string }> {
   const [decimals, symbol] = await Promise.all([
-    client.readContract({ address: address as `0x${string}`, abi: MORPHO_ABI, functionName: "decimals" }),
-    client.readContract({ address: address as `0x${string}`, abi: MORPHO_ABI, functionName: "symbol" }).catch(() => "?"),
+    retry(() => client.readContract({ address: address as `0x${string}`, abi: MORPHO_ABI, functionName: "decimals" })),
+    retry(() => client.readContract({ address: address as `0x${string}`, abi: MORPHO_ABI, functionName: "symbol" })).catch(() => "?"),
   ]);
   return { decimals: Number(decimals), symbol: String(symbol) };
 }
@@ -244,8 +251,10 @@ export async function uniswapReadsAt(
     let owner: string;
     try {
       owner = lc((await retry(() => client.readContract({ address: npm, abi: NPM_ABI, functionName: "ownerOf", args: [tokenId], blockNumber }))) as string);
-    } catch {
-      return [id, null]; // not minted yet, or burned: no position at this block
+    } catch (e) {
+      // Not minted yet or burned (a revert), or no manager yet: no position at this block. Anything else failed.
+      if (!isRevert(e) && !isNoCode(e)) failed.push(id);
+      return [id, null];
     }
     try {
       const p = (await retry(() => client.readContract({ address: npm, abi: NPM_ABI, functionName: "positions", args: [tokenId], blockNumber }))) as readonly [

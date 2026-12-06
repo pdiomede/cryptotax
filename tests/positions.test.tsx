@@ -10,6 +10,7 @@ import { groupAndClassify } from "@/lib/engine/classify";
 import { computeReport, type PositionExtra, type PriceQuote } from "@/lib/engine/compute";
 import { assetsPerShare, expectedMarket, toAssetsDown, toSharesDown } from "@/lib/engine/morpho";
 import { normalize } from "@/lib/engine/normalize";
+import { findPositions } from "@/lib/engine/positionsReport";
 import {
   aaveEntries,
   custodyNote,
@@ -32,7 +33,7 @@ import { ReportPdf } from "@/lib/export/pdf";
 import { ESTIMATE_LABEL, FLAG, INTEREST_LABEL, REVIEW_QUESTION } from "@/lib/labels";
 import type { UniswapFacts } from "@/lib/providers/positions";
 import { coverageStatus } from "@/lib/status";
-import type { CounterpartyType, CoverageCheck, EsLog, EsNormalTx, EsTokenTx, Movement, Report, Scope } from "@/lib/types";
+import type { CounterpartyType, CoverageCheck, EsLog, EsNftTx, EsNormalTx, EsTokenTx, Movement, Report, Scope } from "@/lib/types";
 import { END_TS, EOA, START_TS, USDC, W, prices as basePrices } from "./fixtures";
 import { parseCsv } from "./helpers/csv";
 import { csvFacts, mismatches, pdfFacts } from "./helpers/exportFacts";
@@ -840,4 +841,214 @@ describe("bug hunt 3: positions and liabilities booking", () => {
     expect(s.lots.filter((l) => l.boundary === "closing" && l.asset === A_USDC && l.source === "unknown").map((l) => l.qty)).toEqual(["0.2"]);
   });
 
+});
+
+// ---------- DeFi fix: Uniswap v3 position timeline ----------
+
+const npmAt = (name: keyof typeof UNISWAP_V3.topics, tokenId: number, data: bigint[], block: number, hash: string, logIndex = 0): EsLog => ({
+  address: UNISWAP_V3.npm,
+  topics: [UNISWAP_V3.topics[name], topicOf(`0x${tokenId.toString(16)}`)],
+  data: `0x${data.map(word).join("")}`,
+  blockNumber: `0x${block.toString(16)}`,
+  timeStamp: `0x${ts(block).toString(16)}`,
+  logIndex: `0x${logIndex.toString(16)}`,
+  transactionHash: hash,
+  transactionIndex: "0x0",
+});
+
+describe("DeFi fix: Uniswap v3 position timeline", () => {
+  it("counts principal removed before the start and collected in the period as principal, not fees", () => {
+    // Position #9 was closed before the start (DecreaseLiquidity at block 90): 400 USDC and 0.2 WETH of principal
+    // stay owed, with 5 USDC of fees credited. The period's collect pays 405 USDC and 0.2 WETH: only 5 USDC is fees.
+    const events = parseUniswapLogs([
+      npmAt("DecreaseLiquidity", 9, [BigInt(1000), e6("400"), e18("0.2")], 90, "0xclose"),
+      npmAt("Collect", 9, [BigInt(W), e6("405"), e18("0.2")], 150, "0xcollect"),
+    ]);
+    const open = uniFacts({ liquidity: BigInt(0), tokensOwed0: e6("405"), tokensOwed1: e18("0.2") });
+    const close = uniFacts({ liquidity: BigInt(0) });
+    const t = uniswapMovements({ wallet: W, tokenIds: ["9"], opening: new Map([["9", open]]), closing: new Map([["9", close]]), atTransfer: new Map(), events, nftTransfers: [], startBlock: 100, endBlock: 200, endTs: END_TS });
+    const k0 = uniswapKey("9", 0);
+    const k1 = uniswapKey("9", 1);
+    const owedAtStart = (t as { owedAtStart?: Map<string, bigint> }).owedAtStart ?? new Map<string, bigint>();
+    const r = build({
+      entries: uniswapEntries("9", USDC, WETH_ADDRESS, { symbol: "USDC", decimals: 6 }, { symbol: "WETH", decimals: 18 }),
+      movements: t.movements,
+      collects: t.collects,
+      txs: [tx(150, "0xcollect", UNISWAP_V3.npm)],
+      tokens: [tok(150, "0xcollect", USDC, UNISWAP_V3.npm, W, e6("405")), tok(150, "0xcollect", WETH_ADDRESS, UNISWAP_V3.npm, W, e18("0.2"))],
+      opening: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [k0]: owedAtStart.get(k0) ?? BigInt(0), [k1]: owedAtStart.get(k1) ?? BigInt(0) },
+      closing: { [USDC]: e6("405"), [WETH_ADDRESS]: e18("0.2"), [k0]: BigInt(0), [k1]: BigInt(0) },
+    });
+    expect(r.summary.feesIncomeUsd).toBe("5");
+    expect(r.positions.find((p) => p.asset === k0)).toMatchObject({ opening: expect.objectContaining({ qty: "400" }), feesQty: "5", flowQty: "-400" });
+    expect(r.positions.find((p) => p.asset === k1)).toMatchObject({ opening: expect.objectContaining({ qty: "0.2" }), feesQty: "0", flowQty: "-0.2" });
+    expect(allReconcile(r)).toBe(true);
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("a Morpho withdrawal too small to price the shares books no interest from its rounding", () => {
+    // 1,000,000 USDC supplied (10^18 shares at 10^-6 USDC per share). A withdrawal of 1.9 million shares pays 1
+    // raw unit (rounded down from 1.9): its own assets per share is half the market's, which priced the whole
+    // position at about 526,000 USDC and booked -473,000 USDC of interest. The 0.199999 USDC of real interest
+    // shows at the cutoff from the share evidence.
+    const mp = { id: MARKET, loanToken: USDC, collateralToken: WETH_ADDRESS, oracle: RANDOM_CONTRACT, irm: MORPHO.adaptiveCurveIrm, lltv: BigInt("860000000000000000") };
+    const S0 = E18;
+    const dust = BigInt(1_900_000);
+    const events = parseMorphoLogs([log(150, "0xdust", "Withdraw", [topicOf(W), topicOf(W)], [W, BigInt(1), dust])], W);
+    const open = { supplyShares: S0, borrowShares: BigInt(0), collateral: BigInt(0), supplyAssets: e6("1000000"), borrowAssets: BigInt(0), supplyRate: "0.000001", borrowRate: "0.000001" };
+    const sup = morphoKey(MARKET, "supply");
+    const r = build({
+      entries: morphoEntries(mp, { symbol: "USDC", decimals: 6 }, { symbol: "WETH", decimals: 18 }),
+      movements: morphoMovements(events, new Map([[MARKET, open]]), 100, 200),
+      txs: [tx(150, "0xdust", MORPHO.blue)],
+      tokens: [tok(150, "0xdust", USDC, MORPHO.blue, W, BigInt(1))],
+      opening: { [USDC]: BigInt(0), [sup]: e6("1000000") },
+      closing: { [USDC]: BigInt(1), [sup]: BigInt("1000000199998") },
+      rates: new Map([[sup, { opening: { rate: "0.000001", shares: S0 }, closing: { rate: "0.0000010000002", shares: S0 - dust }, failed: { opening: false, closing: false } }]]),
+    });
+    expect(groupOf(r, "0xdust").every((c) => c === "CONVERT")).toBe(true);
+    expect(provisional(r)).toEqual([]);
+    expect(r.positions.find((p) => p.asset === sup)).toMatchObject({ interestQty: "0.199999", flowQty: "-0.000001", unexplainedQty: "0" });
+    expect(allReconcile(r)).toBe(true);
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("a liquidity change too small to measure the composition keeps the position and its cost basis", () => {
+    // #12 holds 1,000 USDC and 0.5 WETH with L = 10^18. A decrease of 999,000,000 liquidity pays 0 USDC (0.999
+    // rounded down) and 0.0000000004995 WETH: scaled by L / dL, the 0 priced the whole USDC side at 0 and moved
+    // 1,000 USDC out in a one-sided rebalance that lost its cost basis.
+    const dL = BigInt(999_000_000);
+    const wei = BigInt(499_500_000);
+    const events = parseUniswapLogs([npmAt("DecreaseLiquidity", 12, [dL, BigInt(0), wei], 150, "0xdust", 0), npmAt("Collect", 12, [BigInt(W), BigInt(0), wei], 150, "0xdust", 1)]);
+    const open = uniFacts({ liquidity: E18, amount0: e6("1000"), amount1: e18("0.5") });
+    const close = uniFacts({ liquidity: E18 - dL, amount0: e6("1000"), amount1: e18("0.5") - wei });
+    const t = uniswapMovements({ wallet: W, tokenIds: ["12"], opening: new Map([["12", open]]), closing: new Map([["12", close]]), atTransfer: new Map(), events, nftTransfers: [], startBlock: 100, endBlock: 200, endTs: END_TS });
+    const k0 = uniswapKey("12", 0);
+    const k1 = uniswapKey("12", 1);
+    const r = build({
+      entries: uniswapEntries("12", USDC, WETH_ADDRESS, { symbol: "USDC", decimals: 6 }, { symbol: "WETH", decimals: 18 }),
+      movements: t.movements,
+      collects: t.collects,
+      txs: [tx(150, "0xdust", UNISWAP_V3.npm)],
+      tokens: [tok(150, "0xdust", WETH_ADDRESS, UNISWAP_V3.npm, W, wei)],
+      opening: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [k0]: e6("1000"), [k1]: e18("0.5") },
+      closing: { [USDC]: BigInt(0), [WETH_ADDRESS]: wei, [k0]: e6("1000"), [k1]: e18("0.5") - wei },
+    });
+    expect(r.ledger.some((l) => l.category === "REBALANCE")).toBe(false);
+    const lots = r.lots.filter((l) => l.boundary === "closing" && l.asset === k0);
+    expect(lots.map((l) => [l.qty, l.source, l.costUsd])).toEqual([["1000", "period", "1000"]]);
+    expect(allReconcile(r)).toBe(true);
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("keeps a position whose NFT leaves and comes back in one transaction (a helper contract such as V3Utils)", () => {
+    // #13 (1,000 USDC and 0.5 WETH) goes to a helper contract that collects 5 USDC of fees, adds them as
+    // liquidity and sends the NFT back, all in 0xutil. The wallet still holds the position at the cutoff.
+    const UTILS = "0x3128000000000000000000000000000000000001";
+    const nft = (from: string, to: string): EsNftTx =>
+      ({ blockNumber: "150", timeStamp: String(ts(150)), hash: "0xutil", from, to, contractAddress: UNISWAP_V3.npm, tokenID: "13", transactionIndex: "0" }) as EsNftTx;
+    const events = parseUniswapLogs([
+      npmAt("Collect", 13, [BigInt(UTILS), e6("5"), BigInt(0)], 150, "0xutil", 1),
+      npmAt("IncreaseLiquidity", 13, [BigInt(5), e6("5"), BigInt(0)], 150, "0xutil", 2),
+    ]);
+    const open = uniFacts({ liquidity: BigInt(1000), amount0: e6("1000"), amount1: e18("0.5") });
+    const back = uniFacts({ liquidity: BigInt(1005), amount0: e6("1005"), amount1: e18("0.5") });
+    const t = uniswapMovements({ wallet: W, tokenIds: ["13"], opening: new Map([["13", open]]), closing: new Map([["13", back]]), atTransfer: new Map([["13@150", back]]), events, nftTransfers: [nft(W, UTILS), nft(UTILS, W)], startBlock: 100, endBlock: 200, endTs: END_TS });
+    const k0 = uniswapKey("13", 0);
+    const k1 = uniswapKey("13", 1);
+    const r = build({
+      entries: uniswapEntries("13", USDC, WETH_ADDRESS, { symbol: "USDC", decimals: 6 }, { symbol: "WETH", decimals: 18 }),
+      movements: t.movements,
+      collects: t.collects,
+      txs: [tx(150, "0xutil", UTILS)],
+      opening: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [k0]: e6("1000"), [k1]: e18("0.5") },
+      closing: { [USDC]: BigInt(0), [WETH_ADDRESS]: BigInt(0), [k0]: e6("1005"), [k1]: e18("0.5") },
+    });
+    expect(allReconcile(r)).toBe(true);
+    expect(r.review.some((q) => q.categoryLabel === "Unreconciled difference")).toBe(false);
+    // Only the 5 USDC the helper added stays a contract inflow to review; the position never left.
+    expect(r.summary.netExternalUsd).toBe("5");
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
+
+  it("links an Aave ETH withdrawal through any of the Aave V3 WETH gateways, not only the newest", () => {
+    // The gateway takes the aWETH from the wallet and sends ETH back. 0xd322... served Aave V3 Ethereum from
+    // January 2023 (aave-address-book 1.x), before 0x8934..., 0xa434... and today's 0xd016...
+    for (const gateway of ["0xd322a49006fc828f9b5b37ab215f99b4e5cab19c", "0x893411580e590d62ddbca8a703d61cc4a8c7b2b9", "0xa434d495249abe33e031fe71a969b81f3c07950d", "0xd01607c3c5ecaba394d8be377a08590149325722"]) {
+      const r = build({
+        entries: aaveEntries(RESERVES, new Set([A_WETH]), metaOf),
+        txs: [tx(150, "0xwithdraweth", gateway)],
+        tokens: [tok(150, "0xwithdraweth", A_WETH, W, gateway, E18)],
+        movements: [{ hash: "0xwithdraweth", block: 150, ts: ts(150), txIndex: 0, asset: ETH_KEY, delta: E18, counterparty: gateway, source: "internal" }],
+        opening: { [ETH_KEY]: BigInt(0), [A_WETH]: E18 },
+        closing: { [ETH_KEY]: E18, [A_WETH]: BigInt(0) },
+      });
+      expect([gateway, groupOf(r, "0xwithdraweth").every((c) => c === "CONVERT")]).toEqual([gateway, true]);
+      expect(provisional(r)).toEqual([]);
+      expect(r.summary.netExternalUsd).toBe("0");
+    }
+  });
+
+  it("tracks a position minted and burned inside the period: principal linked, fees as fees", async () => {
+    // #11 is minted at block 120 (1,000 USDC and 0.5 WETH) and closed at block 170 in one transaction: decrease
+    // (900 USDC and 0.54 WETH after the price moved), collect with 5 USDC and 0.001 WETH of fees, burn.
+    const POOL = "0x9001000000000000000000000000000000000001";
+    const nft = (block: number, hash: string, from: string, to: string): EsNftTx =>
+      ({ blockNumber: String(block), timeStamp: String(ts(block)), hash, from, to, contractAddress: UNISWAP_V3.npm, tokenID: "11", transactionIndex: "0" }) as EsNftTx;
+    const logs = [
+      npmAt("IncreaseLiquidity", 11, [BigInt(1000), e6("1000"), e18("0.5")], 120, "0xmint"),
+      npmAt("DecreaseLiquidity", 11, [BigInt(1000), e6("900"), e18("0.54")], 170, "0xexit", 0),
+      npmAt("Collect", 11, [BigInt(W), e6("905"), e18("0.541")], 170, "0xexit", 1),
+    ];
+    const es = {
+      tokennfttx: async () => [nft(120, "0xmint", ZERO_ADDRESS, W), nft(170, "0xexit", W, ZERO_ADDRESS)],
+      logs: async (address: string, topics: { topic1?: string }, from: number, to: number) =>
+        address === UNISWAP_V3.npm ? logs.filter((l) => l.topics[1] === topics.topic1 && Number(l.blockNumber) >= from && Number(l.blockNumber) <= to) : [],
+    };
+    const exists = (b: bigint) => b >= BigInt(120) && b < BigInt(170);
+    const client = {
+      getBlock: async () => ({ timestamp: BigInt(END_TS) }),
+      readContract: async ({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) => {
+        if (functionName === "getReservesList") return [];
+        if (functionName === "ownerOf") {
+          if (!blockNumber || !exists(blockNumber)) throw new Error("execution reverted: ERC721: owner query for nonexistent token");
+          return W;
+        }
+        if (functionName === "positions") return [BigInt(0), ZERO_ADDRESS, USDC, WETH_ADDRESS, 500, 190000, 210000, BigInt(1000), BigInt(0), BigInt(0), BigInt(0), BigInt(0)];
+        if (functionName === "getPool") return POOL;
+        if (functionName === "slot0") return [sqrtRatioAtTick(200000), 200000, 0, 0, 0, 0, true];
+        if (functionName === "collect") return [BigInt(0), BigInt(0)];
+        throw new Error(`unexpected ${functionName}`);
+      },
+    };
+    const found = await findPositions({ es: es as never, client: client as never, wallet: W, startBlock: 100, endBlock: 200, endTs: END_TS, discovered: new Map(), vaultCandidates: [], cacheHistory: false, cachePeriod: false });
+    const k0 = uniswapKey("11", 0);
+    const k1 = uniswapKey("11", 1);
+    expect(found.entries.map((e) => e.key)).toEqual([k0, k1]);
+    const r = build({
+      entries: found.entries,
+      movements: found.movements,
+      collects: found.collects,
+      txs: [tx(120, "0xmint", UNISWAP_V3.npm), tx(170, "0xexit", UNISWAP_V3.npm)],
+      tokens: [
+        tok(120, "0xmint", USDC, W, POOL, e6("1000")),
+        tok(120, "0xmint", WETH_ADDRESS, W, POOL, e18("0.5")),
+        tok(170, "0xexit", USDC, POOL, W, e6("905")),
+        tok(170, "0xexit", WETH_ADDRESS, POOL, W, e18("0.541")),
+      ],
+      opening: { [USDC]: e6("1000"), [WETH_ADDRESS]: e18("0.5"), [k0]: found.opening[k0], [k1]: found.opening[k1] },
+      closing: { [USDC]: e6("905"), [WETH_ADDRESS]: e18("0.541"), [k0]: found.closing[k0], [k1]: found.closing[k1] },
+    });
+    expect(groupOf(r, "0xmint").every((c) => c === "CONVERT")).toBe(true);
+    expect(groupOf(r, "0xexit").every((c) => c === "POSITION")).toBe(true);
+    expect(provisional(r)).toEqual([]);
+    expect(r.summary.netExternalUsd).toBe("0");
+    expect(r.summary.feesIncomeUsd).toBe("7"); // 5 USDC + 0.001 WETH at 2,000
+    // In 1,000 and out 900 USDC: the pool moved 100 USDC into 0.04 WETH (a rebalance), nothing is left at either block.
+    expect(r.positions.find((p) => p.asset === k0)).toMatchObject({ feesQty: "5", flowQty: "100", rebalanceQty: "-100", unexplainedQty: "0" });
+    expect(r.positions.find((p) => p.asset === k1)).toMatchObject({ feesQty: "0.001", flowQty: "-0.04", rebalanceQty: "0.04", unexplainedQty: "0" });
+    expect(r.swaps).toHaveLength(0);
+    expect(allReconcile(r)).toBe(true);
+    expect(bridgeAddsUp(r)).toBe(true);
+  });
 });

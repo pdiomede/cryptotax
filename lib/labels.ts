@@ -80,6 +80,9 @@ export const FLAG = {
   solverPaid: "No gas paid by the wallet: a solver or filler sent the transaction and its fee is inside the price",
   orderOpen: "CoW Swap ETH order not filled or refunded by the cutoff: counted as an outflow until it settles",
   orderFillOutside: "Possible fill of a CoW Swap ETH order placed before the start: the ETH left the wallet in an earlier period",
+  orderOtherReceiver: "CoW Swap ETH order that pays another address: its fill would not show in this wallet, so the ETH counts as an outflow",
+  orderRefundOutside: "Possible refund of a CoW Swap ETH order placed before the start: the wallet's own ETH coming back",
+  orderSharedFill: "CoW Swap ETH order filled in one settlement with another of the wallet's orders: not linked, counted as a contract flow",
 } as const;
 
 /** Categories that are external flows (deposits and withdrawals), shown in the flow color. */

@@ -131,3 +131,17 @@ All notable changes to this project are documented in this file. One version per
 - Borrowed funds and interest with no price get an unknown basis instead of a known $0 cost.
 - The PDF liabilities table names the price column "Price effect", as on screen.
 - An Aave batch that supplies and borrows (or withdraws and repays) the same asset is linked, no longer a swap with a made-up gain.
+- MetaMorpho v1.0 vaults are found in reports that end before the v1.1 and Vault V2 factories existed; a failed Vault V2 check counts as failed, no longer as "not a vault".
+- A failed Uniswap v3 ownerOf read shows "Read failed", no longer a position not held at 0.
+- Token metadata reads for positions are retried: one node error no longer drops a whole protocol.
+- Uniswap v3 principal removed before the start and collected in the period is principal, no longer fee income.
+- A Uniswap v3 position minted and burned inside the period is tracked: principal linked, fees booked.
+- A Uniswap v3 NFT that leaves and returns in one transaction (V3Utils) stays held and reconciles.
+- A Uniswap v3 liquidity change too small to measure no longer books a rebalance that loses cost basis.
+- A Morpho event too small to price the shares no longer books interest from its rounding.
+- Aave ETH withdrawals through the earlier Aave V3 WETH gateways are linked.
+- A CoW Swap fill is no longer flagged as an early order's fill because of another user's trade in the same settlement.
+- Two CoW Swap ETH orders filled in one settlement stay flagged contract flows, no longer one swap with a made-up gain.
+- CoW Swap ETH orders placed from a smart account are linked to their fills.
+- A CoW Swap ETH order that pays another address is no longer called open.
+- A refund of a CoW Swap ETH order placed before the start is read and flagged, like an early order's fill.

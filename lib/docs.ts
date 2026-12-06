@@ -211,6 +211,7 @@ export const DOCS: DocSection[] = [
           "Cost basis history: up to 20,000 rows per list; beyond it, opening balances use the start-date price. NFTs are not covered.",
           "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow. A token minted to or burned from the wallet (0x0) is a contract flow, never a transfer between wallets.",
           "Positions: other lending markets, Uniswap v4, Aave repay with aTokens, debt swaps and liquidations stay open questions. Up to 40 Uniswap v3 positions per report.",
+          "CoW Swap ETH orders filled together in one settlement, or paying another address, stay flagged contract flows.",
         ],
       },
     ],

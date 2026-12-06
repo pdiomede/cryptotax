@@ -76,7 +76,7 @@ export function cowOrderUid(o: CowOrder, owner: string): string {
 
 type Decoded =
   | { name: "OrderPlacement"; address: string; sender: string; order: CowOrder }
-  | { name: "Trade"; address: string; owner: string; sellToken: string; buyToken: string; sellAmount: bigint; feeAmount: bigint; orderUid: string }
+  | { name: "Trade"; address: string; owner: string; sellToken: string; buyToken: string; sellAmount: bigint; buyAmount: bigint; feeAmount: bigint; orderUid: string }
   /** OrderRefund (expired order, anyone may trigger it) or OrderInvalidation (the owner cancels): both return the ETH. */
   | { name: "OrderRefund"; address: string; orderUid: string };
 
@@ -116,6 +116,7 @@ function decode(logs: ReceiptLog[]): Decoded[] {
           sellToken: ev.args.sellToken.toLowerCase(),
           buyToken: ev.args.buyToken.toLowerCase(),
           sellAmount: ev.args.sellAmount,
+          buyAmount: ev.args.buyAmount,
           feeAmount: ev.args.feeAmount,
           orderUid: ev.args.orderUid.toLowerCase(),
         });
@@ -130,8 +131,21 @@ function decode(logs: ReceiptLog[]): Decoded[] {
 }
 
 const thirdParty = (g: TxGroup, w: string) => !g.meta || g.meta.from !== w;
-const isPlacement = (g: TxGroup, w: string) =>
-  !!g.meta && g.meta.from === w && !g.meta.isError && ETH_FLOWS.has(g.meta.to) && g.legs.some((l) => l.asset === ETH_KEY && l.delta < BigInt(0));
+// The wallet's ETH goes to an ETH flow contract: sent by the wallet itself, or by a smart account's module or owner key.
+const isPlacement = (g: TxGroup) => !g.meta?.isError && g.legs.some((l) => l.asset === ETH_KEY && l.delta < BigInt(0) && ETH_FLOWS.has(l.counterparty));
+const TRANSFER_TOPIC = "0xddf252ad1be2e89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const topicAddr = (t: string | undefined) => (t ? `0x${t.slice(-40)}`.toLowerCase() : "");
+/** The settlement paid this trade's buy amount to the wallet (an ERC-20 Transfer in the same receipt). */
+const paidTo = (logs: ReceiptLog[] | null | undefined, w: string, token: string, amount: bigint) =>
+  (logs ?? []).some((l) => {
+    if (l.address.toLowerCase() !== token || l.topics[0]?.toLowerCase() !== TRANSFER_TOPIC) return false;
+    if (topicAddr(l.topics[1]) !== COW.settlement || topicAddr(l.topics[2]) !== w) return false;
+    try {
+      return BigInt(l.data) === amount;
+    } catch {
+      return false;
+    }
+  });
 const isFill = (g: TxGroup, w: string) =>
   thirdParty(g, w) && g.legs.length > 0 && g.legs.every((l) => l.delta > BigInt(0)) && g.legs.some((l) => l.counterparty === COW.settlement);
 const isRefund = (g: TxGroup) =>
@@ -143,12 +157,10 @@ const needsVenue = (g: TxGroup, w: string) =>
 export function intentCandidates(groups: TxGroup[], wallet: string): string[] {
   const w = wallet.toLowerCase();
   const out = new Set<string>();
-  const anyPlacement = groups.some((g) => isPlacement(g, w));
   for (const g of groups) {
-    if (isPlacement(g, w) || needsVenue(g, w)) out.add(g.hash);
-    // Fills are read even without a placement in the period, to flag fills of earlier orders.
-    else if (isFill(g, w)) out.add(g.hash);
-    else if (anyPlacement && isRefund(g)) out.add(g.hash);
+    if (isPlacement(g) || needsVenue(g, w)) out.add(g.hash);
+    // Fills and refunds are read even without a placement in the period, to flag those of earlier orders.
+    else if (isFill(g, w) || isRefund(g)) out.add(g.hash);
   }
   return [...out];
 }
@@ -208,43 +220,71 @@ export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: stri
   for (const [hash, logs] of receipts) if (logs) decoded.set(hash, decode(logs));
 
   type Part = { g: TxGroup; ethRaw: bigint };
-  const orders = new Map<string, { place: Part; fills: Part[]; refunds: Part[] }>();
+  const orders = new Map<string, { place: Part; receiver: string; fills: Part[]; refunds: Part[] }>();
   for (const g of groups) {
-    if (!isPlacement(g, w)) continue;
+    if (!isPlacement(g)) continue;
     for (const ev of decoded.get(g.hash) ?? []) {
       if (ev.name !== "OrderPlacement" || ev.sender !== w) continue;
       const eth = -(g.legs.find((l) => l.asset === ETH_KEY)?.delta ?? BigInt(0));
-      orders.set(cowOrderUid(ev.order, ev.address), { place: { g, ethRaw: eth }, fills: [], refunds: [] });
+      orders.set(cowOrderUid(ev.order, ev.address), { place: { g, ethRaw: eth }, receiver: ev.order.receiver, fills: [], refunds: [] });
     }
   }
 
   let fillsOutside = 0;
+  let refundsOutside = 0;
+  // How many of the wallet's orders each fill uses: a settlement can fill several orders at once.
+  const uses = new Map<TxGroup, number>();
+  const countUse = (g: TxGroup) => uses.set(g, (uses.get(g) ?? 0) + 1);
   for (const g of groups) {
     if (isFill(g, w)) {
       for (const ev of decoded.get(g.hash) ?? []) {
         if (ev.name !== "Trade" || !ETH_FLOWS.has(ev.owner)) continue;
         const o = orders.get(ev.orderUid);
-        if (o && o.place.g.block <= g.block) o.fills.push({ g, ethRaw: ev.sellAmount + ev.feeAmount });
-        else if (!o && g.legs.some((l) => l.asset === ev.buyToken)) {
+        if (o && o.place.g.block <= g.block) {
+          o.fills.push({ g, ethRaw: ev.sellAmount + ev.feeAmount });
+          countUse(g);
+        } else if (!o && paidTo(receipts.get(g.hash), w, ev.buyToken, ev.buyAmount)) {
+          // Only a trade that paid the wallet: other users' ETH orders settle in the same batch.
           if (!g.flags.includes(FLAG.orderFillOutside)) g.flags.push(FLAG.orderFillOutside);
           fillsOutside++;
+          countUse(g);
         }
       }
     } else if (isRefund(g)) {
       // One refund per transaction (a cancel can emit both events for the same order).
       const uids = new Set((decoded.get(g.hash) ?? []).filter((ev) => ev.name === "OrderRefund").map((ev) => ev.orderUid));
       const mine = [...uids].filter((u) => orders.has(u));
-      if (mine.length === 1) orders.get(mine[0])!.refunds.push({ g, ethRaw: g.legs[0].delta });
+      if (mine.length === 1) {
+        orders.get(mine[0])!.refunds.push({ g, ethRaw: g.legs[0].delta });
+        countUse(g);
+      } else if (mine.length === 0 && uids.size > 0) {
+        // The ETH flow contract refunds the order's owner: an order this wallet placed before the start.
+        if (!g.flags.includes(FLAG.orderRefundOutside)) g.flags.push(FLAG.orderRefundOutside);
+        refundsOutside++;
+      }
     }
   }
 
   let linked = 0;
   let open = 0;
+  let shared = 0;
+  let elsewhere = 0;
   for (const [uid, o] of orders) {
     const used = [...o.fills, ...o.refunds].reduce((s, p) => s + p.ethRaw, BigInt(0));
-    // One fill or refund per group; a group touched by two orders is left as it is.
+    // One fill or refund per group; a group touched by two orders is left as it is, with every order it touches.
     const parts = [...o.fills, ...o.refunds];
+    if (parts.some((p) => (uses.get(p.g) ?? 0) > 1)) {
+      for (const g of [o.place.g, ...parts.filter((p) => (uses.get(p.g) ?? 0) > 1).map((p) => p.g)]) if (!g.flags.includes(FLAG.orderSharedFill)) g.flags.push(FLAG.orderSharedFill);
+      shared++;
+      continue;
+    }
     const clean = parts.every((p) => !p.g.intent) && !o.place.g.intent;
+    if (parts.length === 0 && o.receiver !== w) {
+      // The proceeds go to another address: a fill settles outside this wallet's history, so "open" cannot be told.
+      if (!o.place.g.flags.includes(FLAG.orderOtherReceiver)) o.place.g.flags.push(FLAG.orderOtherReceiver);
+      elsewhere++;
+      continue;
+    }
     if (parts.length === 0 || used !== o.place.ethRaw || !clean) {
       if (!o.place.g.flags.includes(FLAG.orderOpen)) o.place.g.flags.push(FLAG.orderOpen);
       open++;
@@ -283,6 +323,9 @@ export function applyIntents(groups: TxGroup[], receipts: Receipts, wallet: stri
   const messages = [
     ...(open > 0 ? [`${open} CoW Swap ETH order(s) not filled or refunded by the cutoff: counted as outflows to a contract until they settle.`] : []),
     ...(fillsOutside > 0 ? [`${fillsOutside} possible fill(s) of CoW Swap ETH orders placed before the start: counted as contract inflows.`] : []),
+    ...(refundsOutside > 0 ? [`${refundsOutside} possible refund(s) of CoW Swap ETH orders placed before the start: counted as contract inflows.`] : []),
+    ...(elsewhere > 0 ? [`${elsewhere} CoW Swap ETH order(s) pay another address: a fill would not show in this wallet, so the ETH counts as an outflow.`] : []),
+    ...(shared > 0 ? [`${shared} CoW Swap ETH order(s) filled in one settlement with another of the wallet's orders: not linked, counted as contract flows.`] : []),
     ...(failed > 0 ? [`${failed} transaction receipt(s) could not be read: those orders and venues are not linked.`] : []),
     ...(capped > 0 ? [`Only the first ${MAX_RECEIPTS} receipts were read; ${capped} more were skipped.`] : []),
   ];

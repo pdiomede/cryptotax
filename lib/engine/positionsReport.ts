@@ -258,19 +258,39 @@ export async function findPositions(o: {
       const r = await uniswapReadsAt(o.client, [id], Number(t.blockNumber));
       atTransfer.set(`${id}@${t.blockNumber}`, r.facts[id] ?? null);
     }
+    // A position that exists at neither block (minted and burned inside the period): read it where the wallet got it.
+    const inner = new Map<string, UniswapFacts>();
+    const innerFailed: string[] = [];
+    for (const id of relevant) {
+      if (open.facts[id] || close.facts[id] || open.failed.includes(id) || close.failed.includes(id)) continue;
+      const t = transfersInPeriod.find((x) => BigInt(x.tokenID).toString() === id && x.to.toLowerCase() === w);
+      if (!t) continue;
+      const key = `${id}@${t.blockNumber}`;
+      if (!atTransfer.get(key)) {
+        const r = await uniswapReadsAt(o.client, [id], Number(t.blockNumber));
+        if (r.failed.length > 0) innerFailed.push(id);
+        atTransfer.set(key, r.facts[id] ?? null);
+      }
+      const f = atTransfer.get(key);
+      if (f) inner.set(id, f);
+    }
     const owned = (f: UniswapFacts | null | undefined) => !!f && f.owner === w;
     const withEvents = relevant.filter((id) => owned(open.facts[id]) || owned(close.facts[id]) || transfersInPeriod.some((t) => BigInt(t.tokenID).toString() === id));
     const logs: EsLog[] = [];
     for (const id of withEvents) {
-      logs.push(...(await o.es.logs(UNISWAP_V3.npm, { topic1: pad(`0x${BigInt(id).toString(16)}` as `0x${string}`) }, o.startBlock + 1, o.endBlock, o.cachePeriod)));
+      const topic1 = pad(`0x${BigInt(id).toString(16)}` as `0x${string}`);
+      // Tokens owed at the start may hold principal removed earlier: the earlier events tell it apart from fees.
+      const f0 = open.facts[id];
+      if (owned(f0) && (f0!.tokensOwed0 > BigInt(0) || f0!.tokensOwed1 > BigInt(0))) logs.push(...(await o.es.logs(UNISWAP_V3.npm, { topic1 }, 0, o.startBlock, o.cacheHistory)));
+      logs.push(...(await o.es.logs(UNISWAP_V3.npm, { topic1 }, o.startBlock + 1, o.endBlock, o.cachePeriod)));
     }
     const events = parseUniswapLogs(logs);
     const custody: string[] = [];
-    await ensureMeta(relevant.flatMap((id) => [open.facts[id], close.facts[id]]).flatMap((f) => (f ? [f.token0, f.token1] : [])));
+    await ensureMeta(relevant.flatMap((id) => [open.facts[id], close.facts[id], inner.get(id)]).flatMap((f) => (f ? [f.token0, f.token1] : [])));
     for (const id of relevant) {
       const f0 = open.facts[id];
       const f1 = close.facts[id];
-      const f = f1 ?? f0;
+      const f = f1 ?? f0 ?? inner.get(id);
       const note = custodyNote(id, [f0, f1], metaOf);
       if (note) custody.push(note);
       const custodian = !!note;
@@ -306,8 +326,9 @@ export async function findPositions(o: {
     });
     out.movements.push(...timeline.movements);
     for (const [k, owed] of timeline.owedAtEnd) out.closing[k] = (out.closing[k] ?? BigInt(0)) + owed;
+    for (const [k, owed] of timeline.owedAtStart) out.opening[k] = (out.opening[k] ?? BigInt(0)) + owed;
     for (const [h, list] of timeline.collects) out.collects.set(h, list);
-    const failedReads = [...new Set([...open.failed, ...close.failed])];
+    const failedReads = [...new Set([...open.failed, ...close.failed, ...innerFailed])];
     out.coverage.push({
       key: "positions_checked",
       subject: "uniswap_v3",

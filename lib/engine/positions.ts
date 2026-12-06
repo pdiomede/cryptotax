@@ -53,8 +53,8 @@ export function aaveEntries(reserves: AaveReserve[], touched: Set<string>, metaO
         name: `Aave V3 supplied ${u.symbol}`,
         read: { kind: "aave", pool: AAVE_V3.pool, indexFn: "getReserveNormalizedIncome" },
         rateSource: "aToken.scaledBalanceOf + Pool.getReserveNormalizedIncome",
-        // The gateway takes aWETH back when the user withdraws ETH.
-        convertVia: [AAVE_V3.wethGateway],
+        // The gateway takes aWETH back when the user withdraws ETH (the current gateway or an earlier one).
+        convertVia: [AAVE_V3.wethGateway, ...AAVE_V3.wethGatewaysPast],
         kind: "aave_supply",
       });
     }
@@ -252,7 +252,10 @@ export function morphoMovements(events: MorphoEvent[], opening: Map<string, Morp
     if ((e.name === "Supply" || e.name === "Withdraw") && e.shares > ZERO && st.shares > ZERO) {
       const current = (st.shares * e.assets) / e.shares;
       const interest = current - st.tracked;
-      if (interest !== ZERO) {
+      // The event's assets are rounded to one unit (SharesMathLib), which moves this estimate of the whole position
+      // by up to shares / event shares units. Interest inside that noise waits for a later event or the cutoff.
+      const noise = st.shares / e.shares + st.tracked / e.shares + BigInt(2);
+      if (interest > noise || interest < -noise) {
         mv("supply", interest);
         st.tracked += interest;
       }
@@ -330,6 +333,8 @@ export interface UniswapTimeline {
   collects: Collects;
   /** Principal removed from the liquidity but not collected by the end block, per side key. */
   owedAtEnd: Map<string, bigint>;
+  /** Same at the start block (from the events before the start), part of the opening quantity. */
+  owedAtStart: Map<string, bigint>;
 }
 
 /**
@@ -356,14 +361,32 @@ export function uniswapMovements(o: {
   const movements: Movement[] = [];
   const collects: Collects = new Map();
   const owedAtEnd = new Map<string, bigint>();
+  const owedAtStart = new Map<string, bigint>();
   for (const id of o.tokenIds) {
     const f0 = o.opening.get(id);
     let owned = !!f0 && f0.owner === w;
     let token0 = f0?.token0 ?? o.closing.get(id)?.token0 ?? "";
     let token1 = f0?.token1 ?? o.closing.get(id)?.token1 ?? "";
     let L = owned ? f0!.liquidity : ZERO;
-    const tracked: [bigint, bigint] = owned ? [f0!.amount0, f0!.amount1] : [ZERO, ZERO];
+    // Principal removed before the start and not collected yet: the same rule as in the period (a collect pays
+    // owed principal first), replayed on the earlier events, and never more than tokensOwed at the start.
     const owed: [bigint, bigint] = [ZERO, ZERO];
+    if (owned) {
+      for (const e of o.events) {
+        if (e.tokenId !== id || e.block > o.startBlock) continue;
+        for (const side of [0, 1] as const) {
+          const amount = side === 0 ? e.amount0 : e.amount1;
+          if (e.name === "DecreaseLiquidity") owed[side] += amount;
+          else if (e.name === "Collect") owed[side] -= amount < owed[side] ? amount : owed[side];
+        }
+      }
+      for (const side of [0, 1] as const) {
+        const cap = side === 0 ? f0!.tokensOwed0 : f0!.tokensOwed1;
+        if (owed[side] > cap) owed[side] = cap;
+        if (owed[side] > ZERO) owedAtStart.set(uniswapKey(id, side), owed[side]);
+      }
+    }
+    const tracked: [bigint, bigint] = owned ? [f0!.amount0 + owed[0], f0!.amount1 + owed[1]] : [ZERO, ZERO];
     const liq: [bigint, bigint] = owned ? [f0!.amount0, f0!.amount1] : [ZERO, ZERO];
     type Step = { block: number; ts: number; txIndex: number; hash: string; order: number; apply: () => void };
     const steps: Step[] = [];
@@ -373,29 +396,48 @@ export function uniswapMovements(o: {
       movements.push({ hash, block, ts, txIndex, asset: uniswapKey(id, side), delta, counterparty, source: "position" });
       tracked[side] += delta;
     };
-    const rebalanceTo = (hash: string, block: number, ts: number, txIndex: number, cur: [bigint, bigint]) => {
+    /** `noise`: raw units the measured composition may be off by; a change within it is not a rebalance. */
+    const rebalanceTo = (hash: string, block: number, ts: number, txIndex: number, cur: [bigint, bigint], noise = ZERO) => {
       const h = `${hash}#rebalance-${id}`;
       for (const side of [0, 1] as const) {
-        mv(h, block, ts, txIndex, side, cur[side] - liq[side], "rebalance");
+        const d = cur[side] - liq[side];
+        if (d <= noise && d >= -noise) continue;
+        mv(h, block, ts, txIndex, side, d, "rebalance");
         liq[side] = cur[side];
       }
     };
-    for (const t of o.nftTransfers) {
-      if (BigInt(t.tokenID).toString() !== id) continue;
+    // Transfers of one block have no log index: if the wallet held the NFT before the block, it left first and came
+    // back last (a helper contract such as V3Utils acting in between); otherwise it came in first.
+    const transfers = o.nftTransfers
+      .filter((t) => BigInt(t.tokenID).toString() === id && Number(t.blockNumber) > o.startBlock && Number(t.blockNumber) <= o.endBlock)
+      .sort((a, b) => Number(a.blockNumber) - Number(b.blockNumber));
+    const heldBefore = new Map<number, boolean>();
+    const inAndOut = new Map<number, number>();
+    let holds = owned;
+    for (const t of transfers) {
       const block = Number(t.blockNumber);
-      if (block <= o.startBlock || block > o.endBlock) continue;
+      if (!heldBefore.has(block)) heldBefore.set(block, holds);
+      const dir = lc(t.to) === w ? 1 : lc(t.from) === w ? 2 : 0;
+      inAndOut.set(block, (inAndOut.get(block) ?? 0) | dir);
+      if (dir === 1) holds = true;
+      else if (dir === 2) holds = false;
+    }
+    for (const t of transfers) {
+      const block = Number(t.blockNumber);
       const from = lc(t.from);
       const to = lc(t.to);
       const hash = lc(t.hash);
       const base = { block, ts: Number(t.timeStamp), txIndex: Number(t.transactionIndex || 0), hash };
+      const outFirst = heldBefore.get(block) === true && inAndOut.get(block) === 3;
       if (to === w) {
-        push({ ...base, order: -1 }, () => {
+        push({ ...base, order: outFirst ? 1e9 + 1 : -1 }, () => {
           owned = true;
-          if (from === ZERO_ADDRESS) return; // a mint: the IncreaseLiquidity in the same tx adds the principal
           const f = o.atTransfer.get(`${id}@${block}`);
-          if (!f) return;
-          token0 = f.token0;
-          token1 = f.token1;
+          if (f) {
+            token0 = f.token0;
+            token1 = f.token1;
+          }
+          if (from === ZERO_ADDRESS || !f) return; // a mint: the IncreaseLiquidity in the same tx adds the principal
           L = f.liquidity;
           liq[0] = f.amount0;
           liq[1] = f.amount1;
@@ -403,10 +445,12 @@ export function uniswapMovements(o: {
           mv(hash, base.block, base.ts, base.txIndex, 1, f.amount1, from);
         });
       } else if (from === w) {
-        push({ ...base, order: 1e9 }, () => {
+        push({ ...base, order: outFirst ? -2 : 1e9 }, () => {
           if (to !== ZERO_ADDRESS) {
+            // The facts are read at the end of the block: they describe the position at this transfer only if it
+            // did not come back to the wallet in the same block.
             const f = o.atTransfer.get(`${id}@${block}`);
-            if (f) rebalanceTo(hash, base.block, base.ts, base.txIndex, [f.amount0, f.amount1]);
+            if (f && f.owner !== w) rebalanceTo(hash, base.block, base.ts, base.txIndex, [f.amount0, f.amount1]);
             mv(hash, base.block, base.ts, base.txIndex, 0, -tracked[0], to);
             mv(hash, base.block, base.ts, base.txIndex, 1, -tracked[1], to);
           }
@@ -422,8 +466,9 @@ export function uniswapMovements(o: {
         if (!owned) return;
         const amounts: [bigint, bigint] = [e.amount0, e.amount1];
         if (e.name === "IncreaseLiquidity" || e.name === "DecreaseLiquidity") {
-          // Amounts are proportional to the liquidity, so the position before the event held amount x L / dL.
-          if (L > ZERO && e.liquidity > ZERO) rebalanceTo(e.hash, e.block, e.ts, e.txIndex, [(amounts[0] * L) / e.liquidity, (amounts[1] * L) / e.liquidity]);
+          // Amounts are proportional to the liquidity, so the position before the event held amount x L / dL. The pool
+          // rounds each amount to one unit, so the estimate is off by up to L / dL units: a small dL measures nothing.
+          if (L > ZERO && e.liquidity > ZERO) rebalanceTo(e.hash, e.block, e.ts, e.txIndex, [(amounts[0] * L) / e.liquidity, (amounts[1] * L) / e.liquidity], L / e.liquidity + BigInt(1));
           const sign = e.name === "IncreaseLiquidity" ? BigInt(1) : BigInt(-1);
           L += sign * e.liquidity;
           for (const side of [0, 1] as const) {
@@ -454,7 +499,7 @@ export function uniswapMovements(o: {
     }
     if (owned) for (const side of [0, 1] as const) if (owed[side] > ZERO) owedAtEnd.set(uniswapKey(id, side), owed[side]);
   }
-  return { movements, collects, owedAtEnd };
+  return { movements, collects, owedAtEnd, owedAtStart };
 }
 
 /** Status of a Uniswap v3 position NFT at a block: held by the wallet, by a known custodian (staking, lending), or neither. */

@@ -190,3 +190,117 @@ describe("intent swaps", () => {
     expect(coverage.status).toBe("partial");
   });
 });
+
+// ---------- DeFi fix: CoW Swap ETH orders ----------
+
+describe("DeFi fix: CoW Swap ETH orders", () => {
+  const SIGNER = "0x5165000000000000000000000000000000000001";
+  const TRANSFER = "0xddf252ad1be2e89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+  const pad = (a: string) => `0x${a.slice(2).padStart(64, "0")}`;
+  const paid = (amount: bigint): ReceiptLog => ({ address: USDC, topics: [TRANSFER, pad(SETTLEMENT), pad(W)], data: encodeAbiParameters([{ type: "uint256" }], [amount]) });
+  function run(raw: RawWalletData, rc: Receipts, closing: Record<string, bigint>) {
+    const assets = coreAssets();
+    const groups = groupAndClassify(normalize(W, raw), { wallet: W, universe: new Set(assets.keys()), symbolOf: (k) => assets.get(k)?.symbol ?? "?", counterpartyType: cpType });
+    const candidates = intentCandidates(groups, W);
+    const coverage = applyIntents(groups, rc, W);
+    const report = computeReport({
+      scope: "core",
+      meta: { version: "test", generatedAt: "", wallet: W, ensName: null, chain: "Ethereum mainnet", startDate: "", endDate: "", startTs: START_TS, endTs: END_TS, startBlock: 100, endBlock: 200 },
+      assets,
+      unpricedTokens: new Map(),
+      groups,
+      opening: { [ETH_KEY]: BigInt(10) * E18 },
+      closing,
+      prices,
+      counterpartyType: cpType,
+      coverage: [coverage],
+    });
+    return { groups, candidates, coverage, report };
+  }
+
+  it("does not flag the wallet's fill because another user's ETH order traded in the same settlement", () => {
+    // Settlement 0xb also fills someone else's ETH order for USDC; its USDC goes to that user, not to the wallet.
+    const other = cowOrderUid(order(E18 * BigInt(3), usdc(6000), 99), ETH_FLOW);
+    const rc = receipts();
+    rc.set("0xb", [tradeLog(uidFilled, E18, usdc(2100)), paid(usdc(2100)), tradeLog(other, E18 * BigInt(3), usdc(6300))]);
+    const { groups, coverage } = build(rc);
+    expect(byHash(groups, "0xb").category).toBe("SWAP");
+    expect(byHash(groups, "0xb").flags).not.toContain(FLAG.orderFillOutside);
+    expect(coverage.messages.join(" ")).not.toContain("possible fill");
+    // A fill that did pay the wallet for an order placed before the start is still flagged.
+    const early = cowOrderUid(order(E18, usdc(2000), 77), ETH_FLOW);
+    const raw = wallet();
+    raw.tokenTransfers.push(token(120, "0xold", USDC, SETTLEMENT, W, usdc(1900), "USDC", 6));
+    rc.set("0xold", [tradeLog(early, E18, usdc(1900)), paid(usdc(1900)), tradeLog(other, E18 * BigInt(3), usdc(6300))]);
+    const r = run(raw, rc, { [ETH_KEY]: BigInt(10) * E18 - E18 - E18 / BigInt(5) - BigInt(4) * BigInt(10) ** BigInt(15), [USDC]: usdc(3900), [WETH_ADDRESS]: E18 / BigInt(25) });
+    expect(byHash(r.groups, "0xold").flags).toContain(FLAG.orderFillOutside);
+    expect(r.coverage.messages.join(" ")).toContain("1 possible fill(s)");
+  });
+
+  it("never books one order's ETH against two orders filled in the same settlement", () => {
+    // Two ETH orders (1 ETH and 0.5 ETH) filled together in 0xb: 2,100 and 1,050 USDC.
+    const second = order(E18 / BigInt(2), usdc(1000), 4);
+    const uidSecond = cowOrderUid(second, ETH_FLOW);
+    const raw = wallet();
+    raw.txs.push(tx(103, "0xg", ETH_FLOW, E18 / BigInt(2)));
+    raw.tokenTransfers.push(token(104, "0xb", USDC, SETTLEMENT, W, usdc(1050), "USDC", 6));
+    const rc = receipts();
+    rc.set("0xg", [placementLog(second)]);
+    rc.set("0xb", [tradeLog(uidFilled, E18, usdc(2100)), tradeLog(uidSecond, E18 / BigInt(2), usdc(1050))]);
+    const gas = BigInt(5) * BigInt(10) ** BigInt(15);
+    const { groups, report } = run(raw, rc, { [ETH_KEY]: BigInt(10) * E18 - E18 - E18 / BigInt(2) - E18 / BigInt(5) - gas, [USDC]: usdc(3050), [WETH_ADDRESS]: E18 / BigInt(25) });
+    // No swap that sells 1 ETH for 3,150 USDC, and neither order is called open: both are left for review.
+    expect(report.swaps.some((s) => s.hash === "0xb")).toBe(false);
+    for (const h of ["0xa", "0xg"]) {
+      expect(byHash(groups, h).category).toBe("OUTFLOW_CONTRACT");
+      expect(byHash(groups, h).flags).not.toContain(FLAG.orderOpen);
+      expect(byHash(groups, h).flags).toContain(FLAG.orderSharedFill);
+    }
+    expect(byHash(groups, "0xb").flags).toContain(FLAG.orderSharedFill);
+  });
+
+  it("links an ETH order placed from a smart account (the owner's key sends the transaction)", () => {
+    // W is a Safe: its owner's key sends the transaction to W, and W sends the 1 ETH to the ETH flow contract.
+    const raw: RawWalletData = {
+      txs: [tx(102, "0xa", W, BigInt(0), SIGNER)],
+      internals: [internal(102, "0xa", W, ETH_FLOW, E18)],
+      tokenTransfers: [token(104, "0xb", USDC, SETTLEMENT, W, usdc(2100), "USDC", 6)],
+      beacon: [],
+    };
+    const rc: Receipts = new Map([
+      ["0xa", [placementLog(filled)]],
+      ["0xb", [tradeLog(uidFilled, E18, usdc(2100))]],
+    ]);
+    const { groups, candidates, report } = run(raw, rc, { [ETH_KEY]: BigInt(9) * E18, [USDC]: usdc(2100) });
+    expect(candidates.sort()).toEqual(["0xa", "0xb"]);
+    expect(byHash(groups, "0xa").category).toBe("ORDER");
+    const swap = report.swaps.find((s) => s.hash === "0xb")!;
+    expect(swap.sold.map((x) => [x.symbol, x.qty])).toEqual([["ETH", "1"]]);
+    expect(new D(report.summary.netExternalUsd).toFixed(2)).toBe("0.00");
+    expect(report.summary.assetsReconciled).toBe(report.summary.assetsTracked);
+  });
+});
+
+describe("DeFi fix: CoW Swap ETH orders outside the wallet's view", () => {
+  it("does not call an order that pays another address open: its fill never shows in this wallet", () => {
+    const gift = { ...order(E18 / BigInt(5), usdc(400), 3), receiver: EOA };
+    const rc = receipts();
+    rc.set("0xe", [placementLog(gift)]);
+    const { groups, coverage } = build(rc);
+    expect(byHash(groups, "0xe").flags).not.toContain(FLAG.orderOpen);
+    expect(byHash(groups, "0xe").flags).toContain(FLAG.orderOtherReceiver);
+    expect(coverage.messages.join(" ")).not.toContain("not filled or refunded");
+  });
+
+  it("reads and flags the refund of an order placed before the start, like an early order's fill", () => {
+    // Only a refund in the period: 0.3 ETH back from the ETH flow contract for an order placed earlier.
+    const early = cowOrderUid(order((E18 * BigInt(3)) / BigInt(10), usdc(600), 55), ETH_FLOW);
+    const raw: RawWalletData = { txs: [], internals: [internal(130, "0xr", ETH_FLOW, W, (E18 * BigInt(3)) / BigInt(10))], tokenTransfers: [], beacon: [] };
+    const assets = coreAssets();
+    const groups = groupAndClassify(normalize(W, raw), { wallet: W, universe: new Set(assets.keys()), symbolOf: (k) => assets.get(k)?.symbol ?? "?", counterpartyType: cpType });
+    expect(intentCandidates(groups, W)).toEqual(["0xr"]);
+    const coverage = applyIntents(groups, new Map([["0xr", [invalidationLog(early)]]]), W);
+    expect(byHash(groups, "0xr").flags).toContain(FLAG.orderRefundOutside);
+    expect(coverage.messages.join(" ")).toContain("1 possible refund(s)");
+  });
+});

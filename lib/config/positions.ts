@@ -12,6 +12,12 @@ export const AAVE_V3 = {
   revision: 12,
   /** WrappedTokenGatewayV3: supplies, withdraws, borrows and repays ETH for the user (getWETHAddress = WETH). */
   wethGateway: "0xd01607c3c5ecaba394d8be377a08590149325722",
+  /**
+   * Earlier WrappedTokenGatewayV3 deployments of the same market, still in use: aave-address-book WETH_GATEWAY in
+   * npm 1.10.0 to 2.10.0, 3.0.0 to 3.6.0 and 4.0.0. On-chain: owner() is the Aave governance executor
+   * 0x5300a1a1...192a (as for the current one) and getWETHAddress() is WETH; Etherscan: verified WrappedTokenGatewayV3.
+   */
+  wethGatewaysPast: ["0xd322a49006fc828f9b5b37ab215f99b4e5cab19c", "0x893411580e590d62ddbca8a703d61cc4a8c7b2b9", "0xa434d495249abe33e031fe71a969b81f3c07950d"],
 } as const;
 
 /** Morpho Blue and its vaults. Source: docs.morpho.org/developers/contracts/addresses. */
