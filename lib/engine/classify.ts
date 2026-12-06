@@ -132,7 +132,10 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
       // Uniswap v3: the pool price moved the position between its two tokens.
       category = "REBALANCE";
       venue = "Uniswap v3 pool";
-    } else if (unpricedLegs.length === 0 && (links = matchLinks(legs, liabilityLegs, registry, ctx.collects, hash))) {
+    } else if (
+      unpricedLegs.length === 0 &&
+      (links = matchLinks(legs, liabilityLegs, registry, ctx.collects, hash, movements.filter((m) => ctx.universe.has(m.asset) && !ctx.liabilities?.has(m.asset))))
+    ) {
       category = linkCategory(links);
       venue = `${links[0].protocol}`;
     } else if (legs.length === 0 && unpricedLegs.length === 0) {

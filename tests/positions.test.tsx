@@ -29,7 +29,7 @@ import { type StakingRates, withConversionEstimates } from "@/lib/engine/staking
 import { amountsForLiquidity, MAX_TICK, MIN_TICK, sqrtRatioAtTick } from "@/lib/engine/uniswap";
 import { fileBase, zipFiles } from "@/lib/export/csv";
 import { ReportPdf } from "@/lib/export/pdf";
-import { ESTIMATE_LABEL, INTEREST_LABEL, REVIEW_QUESTION } from "@/lib/labels";
+import { ESTIMATE_LABEL, FLAG, INTEREST_LABEL, REVIEW_QUESTION } from "@/lib/labels";
 import type { UniswapFacts } from "@/lib/providers/positions";
 import { coverageStatus } from "@/lib/status";
 import type { CounterpartyType, CoverageCheck, EsLog, EsNormalTx, EsTokenTx, Movement, Report, Scope } from "@/lib/types";
@@ -718,6 +718,69 @@ describe("bug hunt 3: positions and liabilities booking", () => {
     expect(eth.closingUsd).toBeNull();
     expect(usd.closingUsd).toBeNull();
     expect(usd.closingQty).toBeNull();
+  });
+
+  it("links a batch that supplies and borrows (or withdraws and repays) the same asset, with no swap result", () => {
+    const entries = aaveEntries(RESERVES, new Set([A_WETH, VD_WETH]), metaOf);
+    const POOL_V3 = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2";
+    // 5 WETH held; one batch borrows 5 WETH and supplies 10: only 5 WETH leaves the wallet, net.
+    const loop = build({
+      entries,
+      txs: [tx(150, "0xloop", POOL_V3)],
+      tokens: [
+        tok(150, "0xloop", VD_WETH, ZERO_ADDRESS, W, BigInt(5) * E18),
+        tok(150, "0xloop", WETH_ADDRESS, A_WETH, W, BigInt(5) * E18),
+        tok(150, "0xloop", WETH_ADDRESS, W, A_WETH, BigInt(10) * E18),
+        tok(150, "0xloop", A_WETH, ZERO_ADDRESS, W, BigInt(10) * E18),
+      ],
+      opening: { [WETH_ADDRESS]: BigInt(5) * E18, [A_WETH]: BigInt(0), [VD_WETH]: BigInt(0) },
+      closing: { [WETH_ADDRESS]: BigInt(0), [A_WETH]: BigInt(10) * E18, [VD_WETH]: BigInt(5) * E18 },
+    });
+    expect(groupOf(loop, "0xloop").every((c) => c === "POSITION")).toBe(true);
+    expect(loop.swaps).toHaveLength(0);
+    expect(loop.summary.realizedUsd).toBe("0");
+    expect(loop.summary.netExternalUsd).toBe("0");
+    expect(loop.liabilities[0]).toMatchObject({ borrowedQty: "5", unlinkedQty: "0" });
+    // The borrowed WETH funds half of the supply: its lots carry, no shortfall.
+    expect(loop.conversions.map((c) => [c.fromQty, c.toQty, c.flags.includes(FLAG.shortfall)])).toEqual([["10", "10", false]]);
+    expect(allReconcile(loop)).toBe(true);
+    expect(bridgeAddsUp(loop)).toBe(true);
+
+    // The unwind: withdraw 10 WETH and repay the 5 WETH debt in one batch.
+    const unwind = build({
+      entries,
+      txs: [tx(150, "0xunwind", POOL_V3)],
+      tokens: [
+        tok(150, "0xunwind", A_WETH, W, ZERO_ADDRESS, BigInt(10) * E18),
+        tok(150, "0xunwind", WETH_ADDRESS, A_WETH, W, BigInt(10) * E18),
+        tok(150, "0xunwind", WETH_ADDRESS, W, A_WETH, BigInt(5) * E18),
+        tok(150, "0xunwind", VD_WETH, W, ZERO_ADDRESS, BigInt(5) * E18),
+      ],
+      opening: { [WETH_ADDRESS]: BigInt(0), [A_WETH]: BigInt(10) * E18, [VD_WETH]: BigInt(5) * E18 },
+      closing: { [WETH_ADDRESS]: BigInt(5) * E18, [A_WETH]: BigInt(0), [VD_WETH]: BigInt(0) },
+    });
+    expect(groupOf(unwind, "0xunwind").every((c) => c === "POSITION")).toBe(true);
+    expect(unwind.swaps).toHaveLength(0);
+    expect(unwind.liabilities[0]).toMatchObject({ repaidQty: "5", unlinkedQty: "0", closingQty: "0" });
+    expect(unwind.summary.netExternalUsd).toBe("0");
+    expect(allReconcile(unwind)).toBe(true);
+    expect(bridgeAddsUp(unwind)).toBe(true);
+
+    // A payment hidden in the same batch is never folded into the supply: the batch stays unlinked.
+    const paid = build({
+      entries,
+      txs: [tx(150, "0xpaid", POOL_V3)],
+      tokens: [
+        tok(150, "0xpaid", VD_WETH, ZERO_ADDRESS, W, BigInt(5) * E18),
+        tok(150, "0xpaid", WETH_ADDRESS, A_WETH, W, BigInt(5) * E18),
+        tok(150, "0xpaid", WETH_ADDRESS, W, A_WETH, BigInt(10) * E18),
+        tok(150, "0xpaid", A_WETH, ZERO_ADDRESS, W, BigInt(10) * E18),
+        tok(150, "0xpaid", WETH_ADDRESS, W, EOA, E18),
+      ],
+      opening: { [WETH_ADDRESS]: BigInt(6) * E18, [A_WETH]: BigInt(0), [VD_WETH]: BigInt(0) },
+      closing: { [WETH_ADDRESS]: BigInt(0), [A_WETH]: BigInt(10) * E18, [VD_WETH]: BigInt(5) * E18 },
+    });
+    expect(groupOf(paid, "0xpaid").some((c) => c === "POSITION" || c === "CONVERT")).toBe(false);
   });
 
   it("an Aave position whose index read failed keeps its value: the balance was read, only the interest evidence is missing", () => {

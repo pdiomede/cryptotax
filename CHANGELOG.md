@@ -130,3 +130,4 @@ All notable changes to this project are documented in this file. One version per
 - A Uniswap v3 range rebalance carries the lots with their dates and sources instead of new lots bought that day.
 - Borrowed funds and interest with no price get an unknown basis instead of a known $0 cost.
 - The PDF liabilities table names the price column "Price effect", as on screen.
+- An Aave batch that supplies and borrows (or withdraws and repays) the same asset is linked, no longer a swap with a made-up gain.

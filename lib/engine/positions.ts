@@ -501,8 +501,13 @@ const POSITION_KINDS = new Set(["aave_supply", "vault", "morpho_supply", "morpho
  * normal rules apply (a swap, a provisional outflow, an unlinked liability change).
  * A position leg needs mint or burn evidence (from 0x0 or to 0x0, a protocol event for the
  * synthetic positions) and an asset leg of its underlying (ETH counts for WETH).
+ * `gross` (the unnetted movements) lets a batch of Aave legs on one underlying link (see matchAaveGross).
  */
-export function matchLinks(legs: Leg[], liabilityLegs: Leg[], registry: Registry, collects: Collects | undefined, hash: string): PositionLink[] | null {
+export function matchLinks(legs: Leg[], liabilityLegs: Leg[], registry: Registry, collects: Collects | undefined, hash: string, gross?: Leg[]): PositionLink[] | null {
+  return matchNet(legs, liabilityLegs, registry, collects, hash) ?? (gross && !collects?.get(hash)?.length ? matchAaveGross(legs, liabilityLegs, registry, gross) : null);
+}
+
+function matchNet(legs: Leg[], liabilityLegs: Leg[], registry: Registry, collects: Collects | undefined, hash: string): PositionLink[] | null {
   const positionLegs = legs.filter((l) => {
     const s = registry.get(l.asset);
     return !!s && POSITION_KINDS.has(kindOf(s));
@@ -594,4 +599,58 @@ export function matchLinks(legs: Leg[], liabilityLegs: Leg[], registry: Registry
 
   for (const v of rem.values()) if (v !== ZERO) return null;
   return links.length > 0 ? links : null;
+}
+
+/**
+ * Aave V3 batch on one underlying (supply and borrow, or withdraw and repay, of the same asset): the net
+ * leg hides both principals. Each Aave leg takes the gross underlying that went out (supply, repay) or
+ * came in (withdraw, borrow); a direction serves one leg only, and every gross movement must be used.
+ */
+function matchAaveGross(legs: Leg[], liabilityLegs: Leg[], registry: Registry, gross: Leg[]): PositionLink[] | null {
+  const positionLegs = legs.filter((l) => {
+    const s = registry.get(l.asset);
+    return !!s && POSITION_KINDS.has(kindOf(s));
+  });
+  const all = [...positionLegs, ...liabilityLegs];
+  if (all.length < 2 || !all.every((l) => ["aave_supply", "aave_debt"].includes(kindOf(registry.get(l.asset) ?? ({} as StakingAsset))))) return null;
+  const pools = new Map<string, { out: bigint; in: bigint; used: Set<"out" | "in"> }>();
+  for (const m of gross) {
+    if (positionLegs.some((l) => l.asset === m.asset)) continue;
+    const p = pools.get(m.asset) ?? { out: ZERO, in: ZERO, used: new Set<"out" | "in">() };
+    if (m.delta < ZERO) p.out -= m.delta;
+    else p.in += m.delta;
+    pools.set(m.asset, p);
+  }
+  const links: PositionLink[] = [];
+  for (const l of all) {
+    const s = registry.get(l.asset)!;
+    const debt = kindOf(s) === "aave_debt";
+    if (l.counterparty !== ZERO_ADDRESS && (debt || !s.convertVia.includes(l.counterparty))) return null;
+    // Supply and repay pay the underlying out; withdraw and borrow bring it in (the other way when interest exceeds the amount).
+    const prefer: ("out" | "in")[] = (debt ? l.delta < ZERO : l.delta > ZERO) ? ["out", "in"] : ["in", "out"];
+    const underlying = [s.underlying, ...(s.underlying === WETH_ADDRESS ? [ETH_KEY] : [])];
+    let hit: { asset: string; dir: "out" | "in"; amount: bigint } | null = null;
+    for (const dir of prefer) {
+      for (const a of underlying) {
+        const p = pools.get(a);
+        if (!hit && p && p[dir] > ZERO && !p.used.has(dir)) hit = { asset: a, dir, amount: p[dir] };
+      }
+    }
+    if (!hit) return null;
+    pools.get(hit.asset)!.used.add(hit.dir);
+    const out = hit.dir === "out";
+    const principal = hit.amount;
+    const interest = debt === out ? l.delta + principal : l.delta - principal;
+    if (interest < -ROUNDING) return null;
+    const protocol = s.protocol ?? "";
+    links.push(
+      debt
+        ? { kind: out ? "repay" : "borrow", direction: out ? "out" : "in", asset: hit.asset, assetQty: principal, position: l.asset, positionQty: principal, interest, protocol }
+        : { kind: "convert", direction: out ? "in" : "out", asset: hit.asset, assetQty: principal, position: l.asset, positionQty: principal, interest, protocol },
+    );
+  }
+  for (const p of pools.values()) if ((p.out > ZERO && !p.used.has("out")) || (p.in > ZERO && !p.used.has("in"))) return null;
+  // What comes in (withdraw, borrow) is booked first, so a borrow can fund the supply of the same batch.
+  const bringsIn = (x: PositionLink) => (x.kind === "convert" ? x.direction === "out" : x.kind === "borrow");
+  return links.sort((x, y) => Number(bringsIn(y)) - Number(bringsIn(x)));
 }
