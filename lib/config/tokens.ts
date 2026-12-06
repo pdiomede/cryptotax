@@ -108,6 +108,7 @@ const CORE_LIST: Omit<AssetInfo, "chainId" | "assetId">[] = [
     address: "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
     core: true,
     priceId: "ethereum:0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+    icon: "/usds.png",
   },
   {
     key: "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
@@ -117,6 +118,7 @@ const CORE_LIST: Omit<AssetInfo, "chainId" | "assetId">[] = [
     address: "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
     core: true,
     priceId: "ethereum:0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
+    icon: "/usde.png",
   },
   {
     key: "0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
@@ -126,6 +128,7 @@ const CORE_LIST: Omit<AssetInfo, "chainId" | "assetId">[] = [
     address: "0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
     core: true,
     priceId: "ethereum:0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
+    icon: "/rlusd.png",
   },
   {
     key: "0x6c3ea9036406852006290770bedfcaba0e23a0e8",
@@ -135,6 +138,7 @@ const CORE_LIST: Omit<AssetInfo, "chainId" | "assetId">[] = [
     address: "0x6c3ea9036406852006290770bedfcaba0e23a0e8",
     core: true,
     priceId: "ethereum:0x6c3ea9036406852006290770bedfcaba0e23a0e8",
+    icon: "/pyusd.png",
   },
 ];
 

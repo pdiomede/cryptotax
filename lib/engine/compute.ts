@@ -1,9 +1,11 @@
+import { STAKING_ASSETS, STAKING_BY_KEY } from "@/lib/config/staking";
 import { CORE_ASSETS, ETH_KEY, EXPOSURE_GROUPS, STABLE_SYMBOLS, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { D, type Dec, ZERO, fromRaw, str, sum } from "@/lib/decimal";
-import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
+import { BASIS_NOTE, CATEGORY_LABEL, CLOSING_VALUE_LABEL, ESTIMATE_LABEL, OPENING_VALUE_LABEL, PRICE_SOURCE, FLAG, GAS_GROUP_LABEL, REVIEW_QUESTION, REVIEW_REASON, SWAP_RESULT_LABEL } from "@/lib/labels";
 import { fmtDate, fmtDateIso, fmtQty, shortAddr } from "@/lib/format";
 import { SCHEMA_VERSION, computeReportId } from "@/lib/snapshot";
 import { type ConsumeResult, LotBook } from "./lots";
+import { explainDifference, perTokenRate, type StakingRates } from "./staking";
 import type {
   AssetInfo,
   BalanceRow,
@@ -11,6 +13,7 @@ import type {
   BridgeLine,
   ClassificationStatus,
   CounterpartyType,
+  ConversionRow,
   CoverageCheck,
   ExclusionReason,
   ExposureRow,
@@ -18,6 +21,7 @@ import type {
   FeeRow,
   InflowEvidence,
   LedgerRow,
+  MovementType,
   OtherTokenRow,
   Report,
   ReportMeta,
@@ -25,11 +29,14 @@ import type {
   RollRow,
   Scope,
   SwapLeg,
+  StakingFacts,
+  StakingRow,
   SwapRow,
   TokenMeta,
   TransferRow,
   TxGroup,
   UnpricedTokenRow,
+  ValuationMethod,
 } from "@/lib/types";
 
 /** A price with the time of the data point actually used. */
@@ -38,6 +45,8 @@ export interface PriceQuote {
   /** Timestamp of the price point (null when the source does not say). */
   ts: number | null;
   confidence: number | null;
+  /** market_quote unless the price was estimated from a conversion rate. */
+  method?: ValuationMethod;
 }
 
 export interface PriceBook {
@@ -63,6 +72,8 @@ export interface ComputeInput {
   counterpartyType: (address: string) => CounterpartyType;
   /** Checks done while fetching data (lists, beacon, counterparties, balances). */
   coverage?: CoverageCheck[];
+  /** Conversion rates (and shares) of the staking and savings tokens at both blocks. */
+  stakingRates?: Map<string, StakingRates>;
 }
 
 type Bucket =
@@ -78,12 +89,15 @@ type Bucket =
 
 const BUCKETS: Bucket[] = ["transfersIn", "transfersOut", "contractIn", "contractOut", "swapIn", "swapOut", "wrapNet", "gas", "rebase"];
 
+/** Quantities this small are share rounding dust (stETH loses 1-2 wei per transfer). */
+const DUST = new D("0.000000000001");
+
 const abs = (x: bigint) => (x < BigInt(0) ? -x : x);
 
 /** A full beacon withdrawal returns the 32 ETH stake; anything smaller is a partial (rewards) sweep. */
 const FULL_WITHDRAWAL_ETH = new D(32);
 
-export const eventId = (hash: string, asset: string, role: "in" | "out" | "gas" | "rebase") => `${hash || "period"}:${asset}:${role}`;
+export const eventId = (hash: string, asset: string, role: "in" | "out" | "gas" | "rebase" | "rate") => `${hash || "period"}:${asset}:${role}`;
 
 export function methodNotes(scope: Scope): string[] {
   return [
@@ -100,7 +114,12 @@ export function methodNotes(scope: Scope): string[] {
     "Swap result = USD value of what was received minus the FIFO cost basis of what was sold.",
     "Wrapping ETH into WETH (or back) is not treated as a disposal: lots and their dates carry over.",
     "Gas is reported at fair market value when paid; ETH spent on gas leaves the FIFO lots at cost.",
-    "Rebasing tokens (stETH, eETH, aTokens and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
+    `Staking and savings tokens (${STAKING_ASSETS.map((x) => x.symbol).join(", ")}) are listed in their own group. Their conversion rate (and the share count of stETH and eETH) is read on-chain at both blocks; a failed read is a coverage gap, never a value.`,
+    `Valuation of staking and savings tokens: their own market quote; when it is missing or its confidence is under 0.9, underlying price x conversion rate, labelled "${ESTIMATE_LABEL}". In-period movements use the nearest boundary rate.`,
+    "stETH and eETH: a balance change without transfers is a rebase only when the share reads support it (share count at either block x the change in the share rate). Each stETH transfer can lose 1-2 wei to share rounding; that dust is absorbed in the rebase. Anything else stays an unreconciled difference with an open question.",
+    "wstETH, rETH, weETH, sUSDS and sUSDe keep a fixed quantity; the rise in underlying per token is shown as a rate change (closing quantity x change in rate), not as a quantity change.",
+    "Conversions (stake, wrap, deposit, redeem) matched against the verified token contracts carry the FIFO lots to the new token with their dates; no swap result is posted. Each one is listed with an open question, because the treatment depends on the jurisdiction.",
+    "Other rebasing tokens (aTokens and similar) change balance without transfers; that change is shown as a rebase and flagged for review as likely yield.",
     "USD prices come from DefiLlama at the transaction time (5 minute buckets); the CSV files give the time of each price point used. Stablecoins use their market price, so depegs show up.",
     "Amounts are kept at full precision. Displayed figures are rounded after summing, so rows may not add up to the cent. The CSV files and the JSON snapshot keep full precision.",
     "This report is an analytical aid, not tax advice. The treatment of each category depends on your jurisdiction.",
@@ -199,6 +218,20 @@ export function computeReport(input: ComputeInput): Report {
   let swapVolume = ZERO;
 
   const swaps: SwapRow[] = [];
+  const conversions: ConversionRow[] = [];
+  const stakingRates = input.stakingRates ?? new Map<string, StakingRates>();
+  // Per asset, every leg regardless of scope: transfers (incl. swaps and gas) and linked conversions.
+  const moved = new Map<string, bigint>();
+  const converted = new Map<string, bigint>();
+  const moveCount = new Map<string, number>();
+  const addTo = (m: Map<string, bigint>, k: string, v: bigint) => m.set(k, (m.get(k) ?? BigInt(0)) + v);
+  /** Underlying per token at the boundary nearest to ts (staking and savings tokens only). */
+  const rateNear = (k: string, ts: number) => {
+    const st = STAKING_BY_KEY.get(k);
+    if (!st) return null;
+    const r = stakingRates.get(k);
+    return perTokenRate(st, Math.abs(ts - startTs) <= Math.abs(ts - endTs) ? r?.opening : r?.closing);
+  };
   const transfers: TransferRow[] = [];
   const review: ReviewRow[] = [];
   const ledger: LedgerRow[] = [];
@@ -222,12 +255,15 @@ export function computeReport(input: ComputeInput): Report {
       quote: PriceQuote | null;
       priced: boolean;
       counterparty: string;
-      role: "in" | "out" | "gas" | "rebase";
+      role: "in" | "out" | "gas" | "rebase" | "rate";
       label?: string;
       flags?: string[];
       basis?: BasisSource | null;
+      movementType?: MovementType;
     },
-  ): LedgerRow => ({
+  ): LedgerRow => {
+    const rate = rateNear(o.asset, g.ts);
+    return {
     eventId: eventId(g.hash, o.asset, o.role),
     ts: g.ts,
     hash: g.hash,
@@ -239,7 +275,7 @@ export function computeReport(input: ComputeInput): Report {
     qty: str(o.q),
     priceUsd: o.quote ? str(o.quote.price) : null,
     usd: o.quote ? str(o.q.mul(o.quote.price)) : null,
-    priceSource: o.quote ? PRICE_SOURCE : null,
+    priceSource: o.quote ? (o.quote.method === "conversion_estimate" ? ESTIMATE_LABEL : PRICE_SOURCE) : null,
     priceQuoteTs: o.quote?.ts ?? null,
     priceConfidence: o.quote?.confidence ?? null,
     basisSource: o.basis ?? null,
@@ -251,7 +287,12 @@ export function computeReport(input: ComputeInput): Report {
     inUniverse: o.priced,
     inScope: o.priced && inScope(o.asset),
     flags: [...g.flags, ...(o.flags ?? [])],
-  });
+    movementType: o.movementType ?? "transfer",
+    valuationMethod: o.quote ? (o.quote.method ?? "market_quote") : null,
+    conversionRate: rate ? str(rate) : null,
+    underlyingQty: rate ? str(o.q.mul(rate)) : null,
+  };
+  };
   const legRole = (delta: bigint) => (delta < BigInt(0) ? "out" : "in");
 
   for (const g of groups) {
@@ -313,7 +354,10 @@ export function computeReport(input: ComputeInput): Report {
     }
     for (const l of g.legs) {
       if (!info(l.asset).core) otherCounts.set(l.asset, (otherCounts.get(l.asset) ?? 0) + 1);
+      addTo(g.category === "CONVERT" ? converted : moved, l.asset, l.delta);
+      moveCount.set(l.asset, (moveCount.get(l.asset) ?? 0) + 1);
     }
+    if (g.gasWei > BigInt(0)) addTo(moved, ETH_KEY, -g.gasWei);
 
     switch (g.category) {
       case "SWAP": {
@@ -479,6 +523,105 @@ export function computeReport(input: ComputeInput): Report {
         break;
       }
 
+      case "CONVERT": {
+        const src = g.legs.find((l) => l.delta < BigInt(0))!;
+        const dst = g.legs.find((l) => l.delta > BigInt(0))!;
+        const srcQ = qty(src.asset, abs(src.delta));
+        const dstQ = qty(dst.asset, dst.delta);
+        const srcIn = inScope(src.asset);
+        const dstIn = inScope(dst.asset);
+        const qSrc = srcIn ? need(src.asset, g.ts) : quoteOf(src.asset, g.ts);
+        const qDst = dstIn ? need(dst.asset, g.ts) : quoteOf(dst.asset, g.ts);
+        const value = qSrc ? srcQ.mul(qSrc.price) : qDst ? dstQ.mul(qDst.price) : null;
+        if (!value) extra.push(FLAG.priceMissing);
+        let basis: Dec | null = null;
+        let booking: ConversionRow["booking"] = "out_of_scope";
+        if (srcIn && dstIn) {
+          // Not a disposal: the lots move to the new token with their dates, scaled by the conversion ratio.
+          booking = "carried_basis";
+          const ratio = dstQ.div(srcQ);
+          const c = book.consume(src.asset, srcQ);
+          book.addSlices(
+            dst.asset,
+            c.slices.map((x) => ({ qty: x.qty.mul(ratio), unitCost: x.unitCost.div(ratio), acquiredTs: x.acquiredTs })),
+          );
+          if (c.shortfall.gt(0)) {
+            book.add(dst.asset, c.shortfall.mul(ratio), ZERO, g.ts);
+            // A few wei short is stETH share rounding, not a missing lot.
+            if (c.shortfall.gt(DUST)) extra.push(FLAG.shortfall);
+          }
+          basis = c.basis;
+          rollOf(src.asset).wrapNet += src.delta;
+          rollOf(dst.asset).wrapNet += dst.delta;
+        } else if (srcIn) {
+          // The other token is outside the scope: value leaves the scope at market, no swap result.
+          booking = "scope_flow";
+          const c = book.consume(src.asset, srcQ);
+          const v = value ?? ZERO;
+          holding = holding.add(v.sub(c.basis));
+          scopeSwaps = scopeSwaps.sub(v);
+          basis = c.basis;
+          if (c.shortfall.gt(DUST)) extra.push(FLAG.shortfall);
+          rollOf(src.asset).wrapNet += src.delta;
+        } else if (dstIn) {
+          booking = "scope_flow";
+          const v = value ?? ZERO;
+          book.add(dst.asset, dstQ, v.div(dstQ), g.ts);
+          scopeSwaps = scopeSwaps.add(v);
+          rollOf(dst.asset).wrapNet += dst.delta;
+        }
+        const fromEventId = eventId(g.hash, src.asset, "out");
+        const toEventId = eventId(g.hash, dst.asset, "in");
+        g.legs.forEach((l) =>
+          ledger.push(
+            ledgerRow(g, {
+              asset: l.asset,
+              symbol: info(l.asset).symbol,
+              q: qty(l.asset, l.delta),
+              quote: quoteOf(l.asset, g.ts),
+              priced: true,
+              counterparty: l.counterparty,
+              role: legRole(l.delta),
+              flags: extra,
+              movementType: "conversion",
+            }),
+          ),
+        );
+        conversions.push({
+          ts: g.ts,
+          hash: g.hash,
+          venue: g.venue ?? "",
+          fromAsset: src.asset,
+          fromSymbol: info(src.asset).symbol,
+          fromQty: str(srcQ),
+          toAsset: dst.asset,
+          toSymbol: info(dst.asset).symbol,
+          toQty: str(dstQ),
+          rate: str(dstQ.div(srcQ)),
+          valueUsd: value ? str(value) : null,
+          basisUsd: basis ? str(basis) : null,
+          booking,
+          fromEventId,
+          toEventId,
+          flags: [...g.flags, ...extra],
+        });
+        if (booking !== "out_of_scope") {
+          review.push({
+            ts: g.ts,
+            hash: g.hash,
+            category: g.category,
+            categoryLabel: CATEGORY_LABEL.CONVERT,
+            reason: ["Linked by the mint or burn against the verified token contract; the cost basis is carried, no swap result.", ...extra].join(" "),
+            question: REVIEW_QUESTION.conversion,
+            details: `${fmtQty(str(srcQ))} ${info(src.asset).symbol} to ${fmtQty(str(dstQ))} ${info(dst.asset).symbol}`,
+            usd: str(value ?? ZERO),
+            eventIds: [fromEventId, toEventId],
+            classificationStatus: "provisional",
+          });
+        }
+        break;
+      }
+
       case "TRANSFER_IN":
       case "INFLOW_CONTRACT":
       case "STAKING_WITHDRAWAL": {
@@ -622,6 +765,101 @@ export function computeReport(input: ComputeInput): Report {
     }
   }
 
+  // ---------- Staking and savings tokens: facts at both blocks and the three kinds of movement ----------
+  const staking: StakingRow[] = [];
+  const rateGaps: string[] = [];
+  const periodGroup = (): TxGroup => ({ hash: "", block: input.meta.endBlock, ts: endTs, txIndex: 0, category: "INFLOW_CONTRACT", legs: [], unpricedLegs: [], gasWei: BigInt(0), venue: null, counterparty: null, counterpartyType: "unknown", flags: [], meta: null });
+  for (const st of STAKING_ASSETS) {
+    const k = st.key;
+    if (!assets.has(k)) continue;
+    const a = info(k);
+    const o = input.opening[k] ?? BigInt(0);
+    const cl = input.closing[k] ?? BigInt(0);
+    const mv = moved.get(k) ?? BigInt(0);
+    const cv = converted.get(k) ?? BigInt(0);
+    const moves = moveCount.get(k) ?? 0;
+    if (o === BigInt(0) && cl === BigInt(0) && moves === 0) continue;
+    const rr = stakingRates.get(k);
+    const failed = input.stakingRates ? !rr || rr.failed.opening || rr.failed.closing : false;
+    const chk = explainDifference(st, cl - o - mv - cv, rr, moves);
+    const facts = (raw: bigint, fact: StakingRates["opening"] | undefined, ts: number): StakingFacts => {
+      const q = qty(k, raw);
+      const pq = quoteOf(k, ts);
+      const rate = perTokenRate(st, fact);
+      return {
+        qty: str(q),
+        shares: fact && fact.shares !== null ? str(fromRaw(fact.shares, 18)) : null,
+        conversionRate: fact ? str(new D(fact.rate)) : null,
+        underlyingQty: rate ? str(q.mul(rate)) : null,
+        priceUsd: pq ? str(pq.price) : null,
+        usd: pq ? str(q.mul(pq.price)) : q.isZero() ? "0" : null,
+        valuationMethod: pq ? (pq.method ?? "market_quote") : null,
+      };
+    };
+    const opening = facts(o, rr?.opening, startTs);
+    const closing = facts(cl, rr?.closing, endTs);
+    let rateChange: Dec | null = null;
+    if (st.read.kind === "rate" && rr?.opening && rr?.closing) {
+      rateChange = qty(k, cl).mul(new D(rr.closing.rate).sub(new D(rr.opening.rate)));
+    }
+    const up = quoteOf(st.underlying, endTs);
+    if (chk.rebase !== BigInt(0)) {
+      const dq = qty(k, chk.rebase);
+      const label = chk.evidence === "shares_unchanged" ? "Rebase (evidence: shares unchanged)" : "Rebase (evidence: share rate)";
+      ledger.push(ledgerRow(periodGroup(), { asset: k, symbol: a.symbol, q: dq, quote: quoteOf(k, endTs), priced: true, counterparty: "", role: "rebase", label, movementType: "rebase" }));
+    }
+    if (rateChange && !rateChange.isZero()) {
+      const row = ledgerRow(periodGroup(), { asset: k, symbol: a.symbol, q: ZERO, quote: null, priced: true, counterparty: "", role: "rate", label: `Rate change (${st.underlyingSymbol} per ${a.symbol}; quantity unchanged)`, movementType: "rate_change" });
+      row.conversionRate = str(new D(rr!.closing!.rate));
+      row.underlyingQty = str(rateChange);
+      ledger.push(row);
+    }
+    if (failed) {
+      const where = [rr?.failed.opening !== false ? `opening block ${input.meta.startBlock}` : "", rr?.failed.closing !== false ? `closing block ${input.meta.endBlock}` : ""].filter(Boolean).join(" and ");
+      rateGaps.push(`${a.symbol}: the conversion rate (${st.rateSource}) could not be read at the ${where}. Values that need it show n/a.`);
+      // A shares token with an unexplained difference already has its open question (closing loop).
+      if (inScope(k) && chk.unexplained === BigInt(0)) {
+        review.push({
+          ts: endTs,
+          hash: "",
+          category: "INFLOW_CONTRACT",
+          categoryLabel: "Conversion rate missing",
+          reason: `${a.symbol}: the conversion rate could not be read, so the rate change and any estimate are not available.`,
+          question: REVIEW_QUESTION.rateMissing,
+          details: `${a.symbol} held or moved in the period`,
+          usd: "0",
+          eventIds: [],
+          classificationStatus: "needs_review",
+        });
+      }
+    }
+    const types: MovementType[] = [];
+    if (mv !== BigInt(0) || moves > 0) types.push("transfer");
+    if (cv !== BigInt(0)) types.push("conversion");
+    if (chk.rebase !== BigInt(0)) types.push("rebase");
+    if (rateChange && !rateChange.isZero()) types.push("rate_change");
+    staking.push({
+      asset: k,
+      symbol: a.symbol,
+      underlying: st.underlying,
+      underlyingSymbol: st.underlyingSymbol,
+      kind: st.read.kind,
+      rateSource: st.rateSource,
+      inScope: inScope(k),
+      opening,
+      closing,
+      transferQty: str(qty(k, mv)),
+      conversionQty: str(qty(k, cv)),
+      rebaseQty: str(qty(k, chk.rebase)),
+      rebaseEvidence: chk.evidence,
+      rateChangeUnderlying: rateChange ? str(rateChange) : null,
+      rateChangeUsd: rateChange && up ? str(rateChange.mul(up.price)) : null,
+      valueChangeUsd: opening.usd !== null && closing.usd !== null ? str(new D(closing.usd).sub(new D(opening.usd))) : null,
+      unexplainedQty: str(qty(k, chk.unexplained)),
+      movementTypes: types,
+    });
+  }
+
   // ---------- Closing: values, rebases, unrealized, reconciliation ----------
   let v0 = ZERO;
   let v1 = ZERO;
@@ -647,7 +885,54 @@ export function computeReport(input: ComputeInput): Report {
 
     let computed = BUCKETS.reduce((acc, b) => acc + r[b], o);
     let diff = cl - computed;
-    if (diff !== BigInt(0) && a.rebasing) {
+    const st = STAKING_BY_KEY.get(k);
+    if (diff !== BigInt(0) && st) {
+      // Registry tokens: a rebase only with share evidence (stETH, eETH); the rest stays unexplained.
+      const chk = explainDifference(st, diff, stakingRates.get(k), moveCount.get(k) ?? 0);
+      if (chk.rebase !== BigInt(0)) {
+        r.rebase = chk.rebase;
+        computed += chk.rebase;
+        const dq = qty(k, chk.rebase);
+        const dv = p1 ? dq.mul(p1) : ZERO;
+        rebaseUsd = rebaseUsd.add(dv);
+        if (dv.abs().gte(new D("0.01"))) {
+          review.push({
+            ts: endTs,
+            hash: "",
+            category: "INFLOW_CONTRACT",
+            categoryLabel: "Rebase",
+            reason:
+              chk.evidence === "shares_unchanged"
+                ? "Share count unchanged and the share rate rose: the balance grew from protocol rewards, so it may be income."
+                : "The balance change matches the share rate change on the shares held: likely protocol rewards, so it may be income.",
+            question: REVIEW_QUESTION.rebase,
+            details: `${fmtQty(str(dq), { sign: true })} ${a.symbol} over the period`,
+            usd: str(dv),
+            eventIds: [eventId("", k, "rebase")],
+            classificationStatus: "provisional",
+          });
+        }
+      }
+      diff = chk.unexplained;
+      if (diff !== BigInt(0)) {
+        const rr = stakingRates.get(k);
+        const rateMissing = !rr || rr.failed.opening || rr.failed.closing;
+        review.push({
+          ts: endTs,
+          hash: "",
+          category: "INFLOW_CONTRACT",
+          categoryLabel: "Unreconciled difference",
+          reason: rateMissing
+            ? `${a.symbol}: the conversion rate or share count could not be read, so the balance change cannot be explained.`
+            : `${a.symbol}: the balance changed by more than transfers and share evidence explain.`,
+          question: REVIEW_QUESTION.rateMissing,
+          details: `${fmtQty(str(qty(k, diff)), { sign: true })} ${a.symbol} not explained`,
+          usd: str(p1 ? qty(k, diff).mul(p1) : ZERO),
+          eventIds: [],
+          classificationStatus: "needs_review",
+        });
+      }
+    } else if (diff !== BigInt(0) && a.rebasing) {
       // Rebasing tokens change balance with no Transfer event: show it, flag it.
       r.rebase = diff;
       computed += diff;
@@ -656,7 +941,7 @@ export function computeReport(input: ComputeInput): Report {
       rebaseUsd = rebaseUsd.add(dv);
       const id = eventId("", k, "rebase");
       const period: TxGroup = { hash: "", block: input.meta.endBlock, ts: endTs, txIndex: 0, category: "INFLOW_CONTRACT", legs: [], unpricedLegs: [], gasWei: BigInt(0), venue: null, counterparty: null, counterpartyType: "unknown", flags: [], meta: null };
-      ledger.push(ledgerRow(period, { asset: k, symbol: a.symbol, q: dq, quote: quoteOf(k, endTs), priced: true, counterparty: "", role: "rebase", label: "Rebase (balance change without transfer)" }));
+      ledger.push(ledgerRow(period, { asset: k, symbol: a.symbol, q: dq, quote: quoteOf(k, endTs), priced: true, counterparty: "", role: "rebase", label: "Rebase (balance change without transfer)", movementType: "rebase" }));
       // Share-based tokens leave 1-wei rounding dust; only real changes need review.
       if (dv.abs().gte(new D("0.01"))) {
         review.push({
@@ -727,10 +1012,10 @@ export function computeReport(input: ComputeInput): Report {
   if (scope === "core") {
     bridge.push({
       key: "scopeSwaps",
-      label: "Swaps with other tokens (net value into core assets)",
+      label: "Swaps and conversions with other tokens (net value into core assets)",
       usd: str(scopeSwaps),
       kind: "delta",
-      note: "Value received from or paid to tokens outside the core assets. Their P&L is outside this report.",
+      note: "Value received from or paid to tokens outside the core assets (staking and savings tokens included). Their P&L is outside this report.",
     });
   }
   bridge.push(
@@ -811,7 +1096,9 @@ export function computeReport(input: ComputeInput): Report {
   const coreOpen = sum(balances.map((b) => dec(b.openingUsd)));
   const coreClose = sum(balances.map((b) => dec(b.closingUsd)));
 
+  // Staking and savings tokens have their own table, so they are not repeated here.
   const otherTokens: OtherTokenRow[] = otherKeys
+    .filter((k) => !STAKING_BY_KEY.has(k))
     .map((k) => {
       const b = balanceRow(k);
       return {
@@ -897,6 +1184,20 @@ export function computeReport(input: ComputeInput): Report {
       messages: [],
     },
     {
+      key: "conversion_rates",
+      label: "Conversion rates read at both blocks",
+      status: !input.stakingRates || staking.length === 0 ? "skipped" : rateGaps.length > 0 ? "partial" : "complete",
+      detail: !input.stakingRates
+        ? "Conversion rates not read"
+        : staking.length === 0
+          ? "No staking or savings tokens held or moved"
+          : rateGaps.length > 0
+            ? `${rateGaps.length} of ${staking.length} staking and savings tokens missing a rate`
+            : `${staking.length} staking and savings tokens, rates read at both blocks`,
+      count: staking.length - rateGaps.length,
+      messages: rateGaps,
+    },
+    {
       key: "reconciliation",
       label: "Quantity reconciliation",
       status: reconNotes.length === 0 ? "complete" : "partial",
@@ -959,6 +1260,8 @@ export function computeReport(input: ComputeInput): Report {
     otherTokens,
     unpricedTokens,
     ledger,
+    staking,
+    conversions,
     coverage,
   };
   report.meta.reportId = computeReportId(report);

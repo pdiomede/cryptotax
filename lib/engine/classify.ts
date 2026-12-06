@@ -3,6 +3,7 @@ import { venueName } from "@/lib/config/venues";
 import { FLAG } from "@/lib/labels";
 import { shortAddr } from "@/lib/format";
 import type { Category, CounterpartyType, Leg, Movement, Normalized, TxGroup, TxMeta } from "@/lib/types";
+import { matchConversion } from "./staking";
 
 export interface ClassifyContext {
   wallet: string;
@@ -82,6 +83,7 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
     let counterpartyType: CounterpartyType = "unknown";
     let venue: string | null = venueName(meta?.to);
     let category: Category;
+    let conversion: ReturnType<typeof matchConversion> = null;
 
     const outs = legs.filter((l) => l.delta < BigInt(0));
     const ins = legs.filter((l) => l.delta > BigInt(0));
@@ -109,6 +111,9 @@ export function groupAndClassify(n: Normalized, ctx: ClassifyContext): TxGroup[]
     ) {
       category = legs.find((l) => l.asset === WETH_ADDRESS)!.delta > BigInt(0) ? "WRAP" : "UNWRAP";
       venue = "WETH contract";
+    } else if (unpricedLegs.length === 0 && (conversion = matchConversion(legs))) {
+      category = "CONVERT";
+      venue = `${conversion.token.symbol} contract`;
     } else if (outs.length > 0 && ins.length > 0) {
       category = "SWAP";
       venue = swapVenue(meta, movements, w);

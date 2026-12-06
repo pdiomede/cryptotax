@@ -165,7 +165,7 @@ describe("token discovery over the full history", () => {
     }
     const sum = Object.fromEntries(csv("summary").map((x) => [x.field, x.value]));
     expect(sum.chain_id).toBe("1");
-    expect(sum.schema_version).toBe("3");
+    expect(sum.schema_version).toBe("4");
   });
 });
 

@@ -42,6 +42,7 @@ export const DOCS: DocSection[] = [
     blocks: [
       { p: `${CORE_LABEL} (default) counts ${CORE_SYMBOLS_TEXT}. Hover the option to see each coin. Other tokens are listed but not counted; a swap with them shows as value moving in or out of scope.` },
       { p: "All priced tokens counts every token with a reliable USD price, including airdrops and meme tokens. Tokens are found from the full transfer history, so a holding with no activity in the period is listed too; if that history is incomplete, data coverage says so." },
+      { p: "Staking and savings tokens (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) are always read, in their own group. They count in totals with all priced tokens; with the core scope they are listed but not counted." },
     ],
   },
   {
@@ -55,7 +56,8 @@ export const DOCS: DocSection[] = [
           "Download snapshot (JSON): the report itself; the PDF and every CSV can be rebuilt from it.",
           "CSV: the button on each table downloads that table.",
           "Export CSV (ZIP): one file per table (one row per asset, event, swap, flow, fee or open question), the snapshot, methodology and manifest.json with row counts, figure sources and data coverage checks.",
-          "Ledger rows have an event id (<tx>:<asset>:<in, out, gas or rebase>) that the swaps, flows, fees and open questions files reference. USD keeps full precision; signed columns are positive into the wallet.",
+          "Ledger rows have an event id (<tx>:<asset>:<in, out, gas, rebase or rate>) that the swaps, flows, conversions, fees and open questions files reference, plus movement_type (transfer, rebase, conversion, rate_change), valuation_method, conversion_rate and underlying_qty. USD keeps full precision; signed columns are positive into the wallet.",
+          "staking.csv has one row per staking or savings token with its facts at both blocks; conversions.csv one row per linked conversion with both event ids. Schema v4.",
           "Every asset has an asset_id: chain id plus contract address (eip155:1/erc20:0x...), or eip155:1/slip44:60 for ETH.",
           "Export PDF: page one with statuses and open questions, the main tables, then an appendix with inactive assets, exposures, coverage checks and the ledger.",
         ],
@@ -88,6 +90,22 @@ export const DOCS: DocSection[] = [
     group: "Report sections",
     title: "Roll-forward",
     blocks: [{ p: "For each asset: opening balance plus every flow equals the closing balance, checked against the chain. A difference other than zero means a flow was not captured." }],
+  },
+  {
+    id: "staking",
+    group: "Report sections",
+    title: "Staking and savings tokens",
+    blocks: [
+      { p: "stETH, wstETH, rETH, eETH, weETH, sUSDS and sUSDe with their conversion rate read on-chain at both blocks. A failed read is a coverage gap (conversion rates), never a value." },
+      {
+        list: [
+          "Rebase: stETH and eETH balances that grow while the share count supports it, labeled with the evidence. The 1-2 wei that a stETH transfer loses to rounding is absorbed.",
+          "Rate change: wstETH, rETH, weETH, sUSDS and sUSDe keep their quantity; the underlying per token rises.",
+          "Conversions: stake, wrap, deposit and redeem transactions matched against the verified contracts. The cost basis is carried over, no swap result is posted, and an open question asks how your jurisdiction treats it.",
+          "Valuation: the token's own market quote; if it is missing or unreliable, the underlying price times the rate, labeled Estimate from conversion rate.",
+        ],
+      },
+    ],
   },
   {
     id: "bridge",
@@ -149,6 +167,7 @@ export const DOCS: DocSection[] = [
           "Ethereum mainnet only, one wallet at a time: transfers between your own wallets show as external flows.",
           "No cost basis before the start date: opening balances use the start-date price (period basis).",
           "FIFO only and USD only. NFTs are not covered.",
+          "Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a router deposit or an sUSDe cooldown stays a swap or contract flow.",
         ],
       },
     ],

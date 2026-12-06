@@ -5,8 +5,9 @@ import type { Report } from "@/lib/types";
  * Version of the Report JSON and the CSV layout. Bump it on any breaking change
  * (renamed, split or removed files and columns).
  * 2: report id, coverage checks, event ids, full-precision USD, one grain per CSV.
+ * 3: CAIP-19 asset ids, token discovery. 4: staking facts, conversions, movement types.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** JSON with object keys sorted at every level, so equal content gives equal text. */
 export function canonicalJson(value: unknown): string {

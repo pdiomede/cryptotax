@@ -2,7 +2,7 @@ import { Document, Image, Link, Page, StyleSheet, Text, View, pdf } from "@react
 import { CORE_ASSETS, CORE_LABEL, CORE_SYMBOLS_TEXT } from "@/lib/config/tokens";
 import { APP_NAME } from "@/lib/brand";
 import { fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL } from "@/lib/labels";
+import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_BRIDGE_KEYS, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
 import type { Report } from "@/lib/types";
 import { fileBase, saveBlob } from "./csv";
@@ -112,6 +112,13 @@ function Table({ cols, rows, totalLast }: { cols: Col[]; rows: Cell[][]; totalLa
     </View>
   );
 }
+
+/** Quantity for narrow PDF columns: wei-sized dust (for example stETH share rounding) shows as "<1e-9". */
+const qty = (v: string, o: { sign?: boolean } = {}) => {
+  const n = toNum(v);
+  if (n !== 0 && Math.abs(n) < 1e-9) return `${n < 0 ? "-" : o.sign ? "+" : ""}<1e-9`;
+  return fmtQty(v, o);
+};
 
 const signed = (v: string | null) => {
   if (v === null) return { t: "n/a" };
@@ -297,9 +304,47 @@ export function ReportPdf({ r, icons }: { r: Report; icons?: PdfIcons }) {
         <Text style={s.h2} minPresenceAhead={60}>Balance roll-forward (quantities)</Text>
         <Text style={s.sub}>{ascii(`Opening + classified flows = computed closing, checked against the on-chain closing balance. ${quantityStatus(r)}.`)}</Text>
         <Table
-          cols={[{ h: "Asset", w: 7 }, { h: "Opening", w: 8, r: true }, { h: "Transf. in", w: 7.5, r: true }, { h: "Transf. out", w: 7.5, r: true }, { h: "Contract in", w: 7.5, r: true }, { h: "Contract out", w: 7.5, r: true }, { h: "Swap buys", w: 7.5, r: true }, { h: "Swap sells", w: 7.5, r: true }, { h: "Wrap/unwrap", w: 7, r: true }, { h: "Gas", w: 6, r: true }, { h: "Rebase", w: 6, r: true }, { h: "Computed", w: 7.5, r: true }, { h: "On-chain", w: 7.5, r: true }, { h: "Diff", w: 6, r: true }]}
-          rows={roll.map((x) => [asset(x.asset, x.symbol), fmtQty(x.opening), fmtQty(x.transfersIn, { sign: true }), fmtQty(x.transfersOut, { sign: true }), fmtQty(x.contractIn, { sign: true }), fmtQty(x.contractOut, { sign: true }), fmtQty(x.swapIn, { sign: true }), fmtQty(x.swapOut, { sign: true }), fmtQty(x.wrapNet, { sign: true }), fmtQty(x.gas, { sign: true }), fmtQty(x.rebase, { sign: true }), fmtQty(x.computedClosing), fmtQty(x.onchainClosing), { t: fmtQty(x.difference, { sign: true }), color: toNum(x.difference) === 0 ? C.pos : C.neg }])}
+          cols={[{ h: "Asset", w: 7 }, { h: "Opening", w: 8, r: true }, { h: "Transf. in", w: 7.5, r: true }, { h: "Transf. out", w: 7.5, r: true }, { h: "Contract in", w: 7.5, r: true }, { h: "Contract out", w: 7.5, r: true }, { h: "Swap buys", w: 7.5, r: true }, { h: "Swap sells", w: 7.5, r: true }, { h: "Wrap/convert", w: 7, r: true }, { h: "Gas", w: 6, r: true }, { h: "Rebase", w: 6, r: true }, { h: "Computed", w: 7.5, r: true }, { h: "On-chain", w: 7.5, r: true }, { h: "Diff", w: 6, r: true }]}
+          rows={roll.map((x) => [asset(x.asset, x.symbol), qty(x.opening), qty(x.transfersIn, { sign: true }), qty(x.transfersOut, { sign: true }), qty(x.contractIn, { sign: true }), qty(x.contractOut, { sign: true }), qty(x.swapIn, { sign: true }), qty(x.swapOut, { sign: true }), qty(x.wrapNet, { sign: true }), qty(x.gas, { sign: true }), qty(x.rebase, { sign: true }), qty(x.computedClosing), qty(x.onchainClosing), { t: qty(x.difference, { sign: true }), color: toNum(x.difference) === 0 ? C.pos : C.neg }])}
         />
+
+        {r.staking.length > 0 && (
+          <>
+            <Text style={s.h2} minPresenceAhead={60}>{`Staking and savings tokens (${r.staking.length})`}</Text>
+            <Text style={s.sub}>
+              {ascii(
+                `Read at both blocks with the conversion rate. Rebase only with share evidence (stETH, eETH); for the other tokens the quantity stays fixed and the underlying per token moves (rate change).${m.scope === "core" ? " Not counted in totals with the core scope." : ""}`,
+              )}
+            </Text>
+            <Table
+              cols={[{ h: "Token", w: 9 }, { h: "Start qty", w: 9, r: true }, { h: "Transfers", w: 8, r: true }, { h: "Conversions", w: 8, r: true }, { h: "Rebase", w: 10, r: true }, { h: "End qty", w: 9, r: true }, { h: "Rate start / end", w: 15, r: true }, { h: "Rate change", w: 12, r: true }, { h: "End value", w: 8, r: true }, { h: "Valuation", w: 12 }]}
+              rows={r.staking.map((x) => [
+                asset(x.asset, x.symbol),
+                qty(x.opening.qty),
+                qty(x.transferQty, { sign: true }),
+                qty(x.conversionQty, { sign: true }),
+                toNum(x.unexplainedQty) !== 0
+                  ? { t: `Unreconciled ${qty(x.unexplainedQty, { sign: true })}`, color: C.neg }
+                  : `${qty(x.rebaseQty, { sign: true })}${x.rebaseEvidence === "shares_unchanged" ? " (shares unchanged)" : x.rebaseEvidence === "share_rate" ? " (share rate)" : ""}`,
+                qty(x.closing.qty),
+                `${x.opening.conversionRate ? qty(x.opening.conversionRate) : "n/a"} / ${x.closing.conversionRate ? qty(x.closing.conversionRate) : "n/a"} ${x.underlyingSymbol}`,
+                x.kind === "shares" ? "-" : x.rateChangeUnderlying === null ? "n/a" : `${qty(x.rateChangeUnderlying, { sign: true })} ${x.underlyingSymbol}`,
+                fmtUsd(x.closing.usd),
+                x.closing.valuationMethod ? { t: VALUATION_LABEL[x.closing.valuationMethod], color: x.closing.valuationMethod === "conversion_estimate" ? C.warnText : C.ink } : "n/a",
+              ])}
+            />
+          </>
+        )}
+        {r.conversions.length > 0 && (
+          <>
+            <Text style={s.h2} minPresenceAhead={60}>{`Conversions (${r.conversions.length})`}</Text>
+            <Text style={s.sub}>Matched against the verified token contracts. The FIFO lots move to the new token with their dates; no swap result is posted.</Text>
+            <Table
+              cols={[{ h: "Date (UTC)", w: 11 }, { h: "Tx", w: 10 }, { h: "From", w: 17 }, { h: "To", w: 17 }, { h: "Rate", w: 9, r: true }, { h: "Value", w: 10, r: true }, { h: "Basis carried", w: 10, r: true }, { h: "Booking", w: 16 }]}
+              rows={r.conversions.map((x) => [fmtDate(x.ts), tx(x.hash), `-${fmtQty(x.fromQty)} ${x.fromSymbol}`, `+${fmtQty(x.toQty)} ${x.toSymbol}`, fmtQty(x.rate), fmtUsd(x.valueUsd), x.basisUsd ? fmtUsd(x.basisUsd) : "-", BOOKING_LABEL[x.booking]])}
+            />
+          </>
+        )}
 
         <Text style={s.h2} minPresenceAhead={60}>{`Swaps (${r.swaps.length})`}</Text>
         <Text style={s.sub}>Swap result = value received minus the FIFO cost of what was sold. Period basis means the opening balance at the start-date price.</Text>

@@ -35,7 +35,7 @@ function sampleReport(): Report {
 describe("CSV export", () => {
   it("produces every table with a header row and escapes commas and quotes", () => {
     const tables = csvTables(sampleReport());
-    expect(Object.keys(tables)).toHaveLength(14);
+    expect(Object.keys(tables)).toHaveLength(16);
     const swaps = toCsv(tables.swaps);
     expect(swaps.split("\r\n")[0]).toContain("swap_result_usd");
     expect(swaps).toContain("0xcow");

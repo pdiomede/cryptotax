@@ -141,6 +141,8 @@ export type Category =
   | "SWAP"
   | "WRAP"
   | "UNWRAP"
+  /** Mint or burn against a verified staking or savings contract (same underlying). */
+  | "CONVERT"
   | "TRANSFER_IN"
   | "TRANSFER_OUT"
   | "INFLOW_CONTRACT"
@@ -226,6 +228,7 @@ export type CoverageKey =
   | "balances"
   | "prices"
   | "unpriced_tokens"
+  | "conversion_rates"
   | "reconciliation";
 
 export interface CoverageCheck {
@@ -254,6 +257,12 @@ export type ExclusionReason = "none" | "out_of_scope" | "unpriced" | "unsupporte
 
 /** Evidence behind an inflow that did not come from a trade. */
 export type InflowEvidence = "transfer" | "likely_staking_rewards" | "returned_principal" | "unresolved";
+
+/** How a staking or savings token was valued: its own market quote, or underlying x conversion rate. */
+export type ValuationMethod = "market_quote" | "conversion_estimate";
+
+/** What moved a quantity: transfers (incl. swaps and gas), a rebase, a linked conversion, or a change in what a share is worth. */
+export type MovementType = "transfer" | "rebase" | "conversion" | "rate_change";
 
 export interface Summary {
   openingUsd: Num;
@@ -477,7 +486,7 @@ export interface UnpricedTokenRow {
 }
 
 export interface LedgerRow {
-  /** Stable id: <tx hash>:<asset key>:<role>. Role is in, out, gas or rebase. */
+  /** Stable id: <tx hash>:<asset key>:<role>. Role is in, out, gas, rebase or rate. */
   eventId: string;
   ts: number;
   hash: string;
@@ -506,6 +515,76 @@ export interface LedgerRow {
   /** Counts in the report totals (depends on the scope). */
   inScope: boolean;
   flags: string[];
+  movementType: MovementType;
+  /** Null when there is no price. */
+  valuationMethod: ValuationMethod | null;
+  /** Staking and savings tokens: underlying per token (nearest boundary rate). Null otherwise. */
+  conversionRate: Num | null;
+  /** Staking and savings tokens: qty x conversion rate, in underlying units. */
+  underlyingQty: Num | null;
+}
+
+/** One block's facts for a staking or savings token. */
+export interface StakingFacts {
+  qty: Num;
+  /** stETH and eETH: share count read on-chain. Null for rate tokens or when the read failed. */
+  shares: Num | null;
+  /** Underlying per token (rate tokens) or per share (stETH, eETH). Null when the read failed. */
+  conversionRate: Num | null;
+  underlyingQty: Num | null;
+  priceUsd: Num | null;
+  usd: Num | null;
+  valuationMethod: ValuationMethod | null;
+}
+
+export interface StakingRow {
+  asset: string;
+  symbol: string;
+  underlying: string;
+  underlyingSymbol: string;
+  /** shares: balance = shares x rate (stETH, eETH). rate: fixed share count, the rate moves. */
+  kind: "shares" | "rate";
+  rateSource: string;
+  inScope: boolean;
+  opening: StakingFacts;
+  closing: StakingFacts;
+  /** Quantity change explained by transfers, swaps and gas. */
+  transferQty: Num;
+  /** Quantity change from linked conversions. */
+  conversionQty: Num;
+  /** Balance change backed by share evidence (stETH, eETH). */
+  rebaseQty: Num;
+  rebaseEvidence: "shares_unchanged" | "share_rate" | null;
+  /** Rate tokens: closing qty x (closing rate - opening rate), in underlying units. Null when a rate is missing. */
+  rateChangeUnderlying: Num | null;
+  rateChangeUsd: Num | null;
+  /** Closing USD minus opening USD (null when either is n/a). */
+  valueChangeUsd: Num | null;
+  unexplainedQty: Num;
+  movementTypes: MovementType[];
+}
+
+/** A linked conversion between two representations of the same underlying. */
+export interface ConversionRow {
+  ts: number;
+  hash: string;
+  venue: string;
+  fromAsset: string;
+  fromSymbol: string;
+  fromQty: Num;
+  toAsset: string;
+  toSymbol: string;
+  toQty: Num;
+  /** toQty / fromQty */
+  rate: Num;
+  valueUsd: Num | null;
+  /** FIFO cost carried to the new token (carried_basis) or taken off the lots (scope_flow). */
+  basisUsd: Num | null;
+  /** carried_basis: both legs tracked. scope_flow: one leg outside the scope. out_of_scope: listed only. */
+  booking: "carried_basis" | "scope_flow" | "out_of_scope";
+  fromEventId: string;
+  toEventId: string;
+  flags: string[];
 }
 
 export interface Report {
@@ -525,5 +604,8 @@ export interface Report {
   otherTokens: OtherTokenRow[];
   unpricedTokens: UnpricedTokenRow[];
   ledger: LedgerRow[];
+  /** Staking and savings tokens held or moved, both in and out of scope. */
+  staking: StakingRow[];
+  conversions: ConversionRow[];
   coverage: CoverageCheck[];
 }

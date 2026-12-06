@@ -187,6 +187,9 @@
     font-weight: 600;
     letter-spacing: 0.02em;
   }
+  .tooltip-card-text {
+    color: var(--text-2);
+  }
   .tooltip-card-foot {
     padding-top: 8px;
     border-top: 1px solid var(--border);

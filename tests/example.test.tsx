@@ -44,7 +44,8 @@ describe.runIf(ready)("consultant example snapshot", () => {
     expect(Number(r.summary.gasUsd)).toBeCloseTo(0.47380285, 8);
     expect(fmtUsd(r.summary.gasUsd)).toBe("$0.47");
     const balances = parseCsv(zipFiles(r)[`${fileBase(r)}_balances.csv`]);
-    const opening = balances.reduce((a, b) => a.add(new D(b.opening_usd || "0")), new D(0));
+    // Figure source: sum of the balances.csv rows counted in totals (staking tokens are outside the core scope).
+    const opening = balances.filter((b) => b.counted_in_totals === "yes").reduce((a, b) => a.add(new D(b.opening_usd || "0")), new D(0));
     expect(opening.eq(r.summary.openingUsd)).toBe(true);
     expect(fmtUsd(opening.toString())).toBe("$51.07");
   });

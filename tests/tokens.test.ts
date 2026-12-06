@@ -28,7 +28,7 @@ describe("asset identity", () => {
     for (const sym of ["USDS", "USDe", "RLUSD", "PYUSD"]) {
       const a = CORE_ASSETS.find((x) => x.symbol === sym)!;
       expect(a.priceId).toBe(`ethereum:${a.address}`);
-      expect(assetIcon(a.key)).toBeUndefined(); // no artwork supplied: letter fallback
+      expect(assetIcon(a.key)).toBe(`/${sym.toLowerCase()}.png`); // mapped by key
     }
   });
 

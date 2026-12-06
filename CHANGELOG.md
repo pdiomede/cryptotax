@@ -9,7 +9,7 @@ All notable changes to this project are documented in this file. One version per
 - Wallet report for one Ethereum wallet over a UTC date range: balances, roll-forward, value bridge, swaps with FIFO P&L, external flows, review items, gas, other tokens and ledger.
 - Scope switch: core 8 assets (ETH, WETH, USDC, USDT, DAI, EURC, WBTC, cbBTC) or all priced tokens; rebasing tokens flagged as likely yield.
 - DAI and EURC as core assets, with a EUR stablecoins exposure line.
-- Coin logos in the report tables and the PDF.
+- Coin logos in the report tables and the PDF, including USDS, USDe, RLUSD and PYUSD.
 - Core assets tooltip listing each coin with its logo.
 - "Last 7 days" quick range.
 - GitHub button in the header that opens the source repository in a new tab.
@@ -17,6 +17,11 @@ All notable changes to this project are documented in this file. One version per
 - Chain id and CAIP-19 asset id per asset, `asset_id` column in the CSV files.
 - Full-history token discovery for all priced tokens: holdings with no activity in the period are listed; a `token_discovery` coverage check flags an incomplete history.
 - `unsupported` exclusion reason and transfer-derived quantities for excluded tokens.
+- Staking and savings tokens (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, with conversion rates and shares read at both blocks and a `conversion_rates` coverage check.
+- Rebases labeled only with share evidence (stETH, eETH); rate changes for wstETH, rETH, weETH, sUSDS and sUSDe.
+- Linked conversions (stake, wrap, deposit, redeem) that carry the FIFO basis with no swap result, each with an open question.
+- Valuation method per token: market quote, or "Estimate from conversion rate" when the quote is missing or unreliable.
+- `staking.csv`, `conversions.csv` and `movement_type`, `valuation_method`, `conversion_rate`, `underlying_qty` columns (CSV schema v4).
 - CSV (per table or ZIP) and PDF exports.
 - Report ID on screen, every PDF page and every CSV file; JSON snapshot download, also in the ZIP.
 - Effective cutoff, block hashes and a "Partial period" header for periods that end today.
@@ -49,6 +54,7 @@ All notable changes to this project are documented in this file. One version per
 - PDF: inactive assets, exposures, coverage checks and ledger moved to an appendix.
 - Headline values renamed "Value of tracked assets at opening" and "at cutoff"; CSV schema v3.
 - Excluded tokens shown as a table with reason and quantities; tokens without artwork get a letter icon in the PDF too.
+- Roll-forward column "Wrap/unwrap" renamed "Wrap/convert"; the all priced tokens tooltip lists the staking and savings tokens.
 
 ### Fixed
 
@@ -68,3 +74,4 @@ All notable changes to this project are documented in this file. One version per
 - An Etherscan failure during token discovery no longer fails the report; a non-core token whose balance cannot be read is excluded as unsupported instead of counted as 0.
 - Zero-value and spoofed spam transfers no longer count as activity or as negative quantities.
 - Other tokens without a price at a boundary show n/a instead of $0.00.
+- A stETH balance change without share evidence is no longer booked as yield: it stays an unreconciled difference with an open question.

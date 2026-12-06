@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { CORE_LABEL } from "@/lib/config/tokens";
 import { downloadCsv, downloadSnapshot, downloadZip, type TableId } from "@/lib/export/csv";
 import { etherscanAddress, etherscanBlock, fmtDate, fmtQty, fmtUsd, shortAddr, toNum } from "@/lib/format";
-import { CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL } from "@/lib/labels";
+import { BOOKING_LABEL, CLOSING_VALUE_LABEL, EXCLUSION_LABEL, EXTERNAL_CATEGORIES, OPENING_VALUE_LABEL, PERIOD_CHANGE_LABEL, VALUATION_LABEL } from "@/lib/labels";
 import { classificationStatus, coverageStatus, dataNotes, excludedTokensShown, openQuestions, quantityStatus, statusLine } from "@/lib/status";
 import type { Report } from "@/lib/types";
 import { useScrollSpy } from "@/lib/useScrollSpy";
@@ -15,6 +15,7 @@ const NAV = [
   ["questions", "Open questions"],
   ["balances", "Balances"],
   ["rollforward", "Roll-forward"],
+  ["staking", "Staking"],
   ["bridge", "Value bridge"],
   ["swaps", "Swaps"],
   ["flows", "External flows"],
@@ -103,6 +104,7 @@ export function ReportView({ report }: { report: Report }) {
       <OpenQuestions report={report} csv={csv("review_items")} />
       <Balances report={report} csv={csv("balances")} csvExposures={csv("exposures", "Exposures CSV", "Download the exposure lines as CSV")} />
       <RollForward report={report} csv={csv("rollforward")} />
+      <Staking report={report} csv={csv("staking")} csvConversions={csv("conversions", "Conversions CSV", "Download the linked conversions as CSV")} />
       <Section
         id="bridge"
         title="Value bridge (USD)"
@@ -428,7 +430,7 @@ function RollForward({ report, csv }: { report: Report; csv: React.ReactNode }) 
               <th className="r flow">Contract out</th>
               <th className="r">Swap buys</th>
               <th className="r">Swap sells</th>
-              <th className="r">Wrap/unwrap</th>
+              <th className="r">Wrap/convert</th>
               <th className="r">Gas</th>
               {showRebase && <th className="r">Rebase</th>}
               <th className="r">Computed closing</th>
@@ -725,6 +727,134 @@ function Gas({ report, csv, csvFees, csvFailed }: { report: Report; csv: React.R
                     <td className="font-mono text-xs">{f.method}</td>
                     <td className="r"><Qty v={f.gasEth} /></td>
                     <td className="r"><Usd v={f.gasUsd} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function Staking({ report, csv, csvConversions }: { report: Report; csv: React.ReactNode; csvConversions: React.ReactNode }) {
+  const rows = report.staking;
+  const conv = report.conversions;
+  return (
+    <Section
+      id="staking"
+      title="Staking and savings tokens"
+      subtitle={`stETH, wstETH, rETH, eETH, weETH, sUSDS and sUSDe, read at both blocks with their conversion rate. Quantity changes are split into transfers, conversions and rebases (with share evidence); for the other tokens the quantity stays fixed and the underlying per token moves (rate change).${report.meta.scope === "core" ? " With the core scope they are listed here but not counted in totals." : ""}`}
+      actions={<>{rows.length > 0 && csv}{conv.length > 0 && csvConversions}</>}
+    >
+      {rows.length === 0 ? (
+        <Empty>No staking or savings tokens held or moved in this period.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Token</th>
+                <th className="r">Start qty</th>
+                <th className="r">Transfers</th>
+                <th className="r">Conversions</th>
+                <th className="r">Rebase</th>
+                <th className="r">End qty</th>
+                <th className="r">Rate start / end</th>
+                <th className="r">Rate change</th>
+                <th className="r">End value</th>
+                <th>Valuation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((x) => (
+                <tr key={x.asset}>
+                  <td className="font-medium">
+                    <AssetLabel asset={x.asset} symbol={x.symbol} />
+                    <div className="text-[11px] font-normal text-ink-2">{x.rateSource}</div>
+                  </td>
+                  <td className="r"><Qty v={x.opening.qty} muted /></td>
+                  <td className="r"><Qty v={x.transferQty} sign muted /></td>
+                  <td className="r"><Qty v={x.conversionQty} sign muted /></td>
+                  <td className="r">
+                    <Qty v={x.rebaseQty} sign muted />
+                    {x.rebaseEvidence && <div className="text-[11px] text-ink-2">{x.rebaseEvidence === "shares_unchanged" ? "Shares unchanged" : "Share rate"}</div>}
+                    {toNum(x.unexplainedQty) !== 0 && (
+                      <div className="text-[11px] text-neg">
+                        Unreconciled <Qty v={x.unexplainedQty} sign />
+                      </div>
+                    )}
+                  </td>
+                  <td className="r"><Qty v={x.closing.qty} muted /></td>
+                  <td className="r num text-xs">
+                    {x.opening.conversionRate === null && x.closing.conversionRate === null ? (
+                      "n/a"
+                    ) : (
+                      <>
+                        {x.opening.conversionRate ? fmtQty(x.opening.conversionRate) : "n/a"} / {x.closing.conversionRate ? fmtQty(x.closing.conversionRate) : "n/a"}
+                        <div className="text-[11px] text-ink-2">
+                          {x.underlyingSymbol} per {x.kind === "shares" ? "share" : x.symbol}
+                        </div>
+                      </>
+                    )}
+                  </td>
+                  <td className="r">
+                    {x.kind === "shares" ? (
+                      <span className="text-ink-2">-</span>
+                    ) : x.rateChangeUnderlying === null ? (
+                      <span className="text-ink-2">n/a</span>
+                    ) : (
+                      <>
+                        <Qty v={x.rateChangeUnderlying} sign muted /> <span className="text-xs text-ink-2">{x.underlyingSymbol}</span>
+                        <div className="text-[11px]"><Usd v={x.rateChangeUsd} sign /></div>
+                      </>
+                    )}
+                  </td>
+                  <td className="r"><Usd v={x.closing.usd} /></td>
+                  <td>
+                    {x.closing.valuationMethod ? (
+                      <Badge tone={x.closing.valuationMethod === "conversion_estimate" ? "warn" : "neutral"}>{VALUATION_LABEL[x.closing.valuationMethod]}</Badge>
+                    ) : (
+                      <span className="text-ink-2">n/a</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      {conv.length > 0 && (
+        <div className="border-t border-line">
+          <p className="px-4 pt-3 pb-3 text-xs text-ink-2 sm:px-5">
+            <span className="font-medium">Conversions ({conv.length}).</span> Stake, wrap, deposit and redeem transactions matched against the verified token contracts. The FIFO lots move to the new token with their dates; no swap result is posted.
+          </p>
+          <TableWrap>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Tx</th>
+                  <th>From</th>
+                  <th>To</th>
+                  <th className="r">Rate</th>
+                  <th className="r">Value</th>
+                  <th className="r">Basis carried</th>
+                  <th>Booking</th>
+                </tr>
+              </thead>
+              <tbody>
+                {conv.map((x) => (
+                  <tr key={x.fromEventId}>
+                    <td className="num text-ink-2">{fmtDate(x.ts)}</td>
+                    <td><TxLink hash={x.hash} /></td>
+                    <td className="num"><Qty v={`-${x.fromQty}`} sign /> <AssetLabel asset={x.fromAsset} symbol={x.fromSymbol} /></td>
+                    <td className="num"><Qty v={x.toQty} sign /> <AssetLabel asset={x.toAsset} symbol={x.toSymbol} /></td>
+                    <td className="r num text-xs">{fmtQty(x.rate)}</td>
+                    <td className="r"><Usd v={x.valueUsd} /></td>
+                    <td className="r"><Usd v={x.basisUsd} /></td>
+                    <td className="text-xs text-ink-2">{BOOKING_LABEL[x.booking]}</td>
                   </tr>
                 ))}
               </tbody>

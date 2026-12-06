@@ -2,6 +2,7 @@
 
 import { useRef, type KeyboardEvent } from "react";
 import { AssetIcon } from "@/components/report/ui";
+import { STAKING_ASSETS } from "@/lib/config/staking";
 import { CORE_ASSETS, CORE_LABEL } from "@/lib/config/tokens";
 import type { Scope } from "@/lib/types";
 
@@ -62,8 +63,20 @@ export function ScopeSwitch({ value, onChange }: { value: Scope; onChange: (v: S
               <span className="tooltip-card-foot">Other tokens are listed but not counted in totals.</span>
             </span>
           ) : (
-            <span className="tooltip" id="scope-tip-all" aria-hidden="true">
-              Every token with a reliable USD price counts in totals and P&amp;L.
+            <span className="tooltip tooltip-card" id="scope-tip-all" aria-hidden="true">
+              <span className="tooltip-card-title">All priced tokens</span>
+              <span className="tooltip-card-text">Every token with a reliable USD price counts in totals and P&amp;L, plus this group.</span>
+              <span className="tooltip-card-title">Staking and savings tokens</span>
+              <span className="coin-grid">
+                {STAKING_ASSETS.map((a) => (
+                  <span key={a.key} className="coin-row">
+                    <AssetIcon asset={a.key} symbol={a.symbol} size={20} />
+                    <span className="coin-symbol">{a.symbol}</span>
+                    <span className="coin-name">{a.name}</span>
+                  </span>
+                ))}
+              </span>
+              <span className="tooltip-card-foot">Read with their conversion rate. With the core scope they are listed but not counted.</span>
             </span>
           )}
         </button>

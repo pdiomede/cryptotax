@@ -5,6 +5,7 @@ import { groupAndClassify } from "@/lib/engine/classify";
 import { computeReport } from "@/lib/engine/compute";
 import { LotBook } from "@/lib/engine/lots";
 import { normalize } from "@/lib/engine/normalize";
+import type { StakingRates } from "@/lib/engine/staking";
 import type { CounterpartyType } from "@/lib/types";
 import type { AssetInfo, RawWalletData, Scope } from "@/lib/types";
 import { END_TS, EOA, GAS_TXS, PEPE, START_TS, STETH, USDC, W, coreAssets, extendedAssets, prices, sampleWallet, walletWithPepeSwap } from "./fixtures";
@@ -16,7 +17,7 @@ const cpType = (a: string): CounterpartyType => (a === EOA ? "eoa" : "contract")
 
 function build(
   closingOverride?: Partial<Record<string, bigint>>,
-  opts: { scope?: Scope; assets?: Map<string, AssetInfo>; raw?: RawWalletData; openingExtra?: Record<string, bigint> } = {},
+  opts: { scope?: Scope; assets?: Map<string, AssetInfo>; raw?: RawWalletData; openingExtra?: Record<string, bigint>; stakingRates?: Map<string, StakingRates> } = {},
 ) {
   const assets = opts.assets ?? coreAssets();
   const n = normalize(W, opts.raw ?? sampleWallet());
@@ -41,6 +42,7 @@ function build(
     closing: closing as Record<string, bigint>,
     prices,
     counterpartyType: cpType,
+    stakingRates: opts.stakingRates,
   });
   return { n, groups, report };
 }
@@ -227,11 +229,17 @@ describe("scope", () => {
     expect(Number(report.summary.swapVolumeUsd)).toBeCloseTo(inScopeVolume, 2);
   });
 
-  it("explains rebasing token growth as a rebase, not a missing flow", () => {
+  // 0.8 shares at 1.25 ETH per share = 1 stETH; the rate rises to 1.2625, so 1.01 stETH.
+  const shares = (E18 * BigInt(8)) / BigInt(10);
+  const stethRates = (): Map<string, StakingRates> =>
+    new Map([[STETH, { opening: { rate: "1.25", shares }, closing: { rate: "1.2625", shares }, failed: { opening: false, closing: false } }]]);
+
+  it("explains stETH growth as a rebase when the share reads support it", () => {
     const { report } = build(
       { [STETH]: (E18 * BigInt(101)) / BigInt(100) },
-      { scope: "all", assets: extendedAssets(), openingExtra: { [STETH]: E18 } },
+      { scope: "all", assets: extendedAssets(), openingExtra: { [STETH]: E18 }, stakingRates: stethRates() },
     );
+    expect(report.ledger.find((l) => l.movementType === "rebase")!.categoryLabel).toBe("Rebase (evidence: shares unchanged)");
     const steth = report.rollforward.find((r) => r.symbol === "stETH")!;
     expect(steth.rebase).toBe("0.01");
     expect(steth.difference).toBe("0");
@@ -239,6 +247,21 @@ describe("scope", () => {
     expect(c(report.bridge.find((b) => b.key === "rebase")!.usd)).toBe("25.00");
     expect(c(report.bridge.find((b) => b.key === "gap")!.usd)).toBe("0.00");
     expect(report.review.some((r) => r.categoryLabel === "Rebase")).toBe(true);
+    expect(sumBridge(report)).toBe(c(report.summary.closingUsd));
+  });
+
+  it("keeps stETH growth unexplained when the share reads do not support it", () => {
+    const rates = stethRates();
+    rates.set(STETH, { ...rates.get(STETH)!, closing: { rate: "1.25", shares } }); // rate unchanged
+    const { report } = build(
+      { [STETH]: (E18 * BigInt(101)) / BigInt(100) },
+      { scope: "all", assets: extendedAssets(), openingExtra: { [STETH]: E18 }, stakingRates: rates },
+    );
+    const steth = report.rollforward.find((r) => r.symbol === "stETH")!;
+    expect(steth.rebase).toBe("0");
+    expect(steth.difference).toBe("0.01");
+    expect(report.summary.reconciled).toBe(false);
+    expect(report.review.find((r) => r.categoryLabel === "Unreconciled difference")!.classificationStatus).toBe("needs_review");
     expect(sumBridge(report)).toBe(c(report.summary.closingUsd));
   });
 });

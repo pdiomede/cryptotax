@@ -16,6 +16,7 @@ The report is legislation-neutral: it gives auditable numbers and flags the item
 - **Swaps** with venue, FIFO cost basis and a result labeled by basis (period or in-period).
 - **External flows, gas** (per transaction, failed included), other tokens and a full ledger with event ids.
 - **Scope**: core 12 assets (default) or all priced tokens, found from the full token history so holdings with no activity in the period are listed too.
+- **Staking and savings tokens** (stETH, wstETH, rETH, eETH, weETH, sUSDS, sUSDe) in their own group, read with their conversion rate: rebases backed by share evidence, rate changes, and linked conversions (stake, wrap, deposit, redeem) that carry the cost basis.
 - **Exports**: a JSON snapshot, CSV per table or a ZIP bundle with a manifest, and a PDF. All carry the same report ID.
 
 ## Setup
@@ -48,16 +49,19 @@ The **?** icon in the header opens the in-app docs (`/docs`) in a new tab. Enter
 
 Every build is one snapshot with a report ID (a hash of its content). The screen, the PDF (every page footer) and every CSV file show it, so files from different builds never get mixed up. A period that ends today is a partial period: the header shows the effective cutoff.
 
-CSV bundle (schema v3), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
+CSV bundle (schema v4), one grain per file. USD is kept at full precision; signed columns are positive into the wallet.
 
 | File | One row per |
 |---|---|
 | `summary.csv` | headline figure or status |
 | `balances.csv`, `exposures.csv`, `rollforward.csv` | asset, exposure group, asset |
-| `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas or rebase>`), price source and time, basis source, classification status, exclusion reason |
+| `ledger.csv` | balance movement, with `event_id` (`<tx>:<asset>:<in, out, gas, rebase or rate>`), `movement_type`, valuation method, price source and time, basis source, classification status, exclusion reason |
+| `staking.csv`, `conversions.csv` | staking or savings token (facts at both blocks), linked conversion (both event ids) |
 | `transfers.csv`, `swaps.csv`, `review_items.csv`, `fees.csv` | external flow, swap, open question, fee-paying transaction (all reference `event_id`) |
 | `value_bridge.csv`, `gas.csv`, `failed_txs.csv`, `other_tokens.csv`, `unpriced_tokens.csv` | bridge line, gas activity, failed transaction, token (excluded tokens with a reason: unpriced, unsupported or spam) |
 | `manifest.json`, `report.json` | file list with roles and row counts, figure sources and coverage checks; the snapshot |
+
+Changed in schema v4: `staking.csv` and `conversions.csv`; `movement_type` (transfer, rebase, conversion, rate_change), `valuation_method`, `conversion_rate` and `underlying_qty` in `ledger.csv` and `balances.csv`; staking rows in `balances.csv` with `group` and `counted_in_totals`; `wrap_unwrap` renamed `wrap_convert`; a `conversion_rates` coverage check.
 
 Changed in schema v3: `asset_id` column (CAIP-19, for example `eip155:1/erc20:0x...`), `chain_id` and `tracked_assets_opening_usd` / `tracked_assets_cutoff_usd` in the summary, quantities and the new `unsupported` reason in `unpriced_tokens.csv`, a `token_discovery` coverage check.
 
@@ -89,11 +93,12 @@ The app saves API responses for past data in `.cache/` (project folder, git-igno
 ## How it works
 
 1. Dates are UTC: start at 00:00:00, end at 23:59:59. Each maps to the last block before it.
-2. Balances at both blocks come from the archive node; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama, per contract, so a stablecoin depeg shows up. With all priced tokens, tokens are discovered from the full transfer history; an incomplete history is shown as a coverage gap.
-3. Each transaction is classified from the wallet's net change per asset: swap, wrap, transfer, contract flow, staking withdrawal, failed.
-4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH is not a disposal.
-5. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
-6. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
+2. Balances at both blocks come from the archive node, with the conversion rate of staking and savings tokens; transactions, token transfers and staking withdrawals from Etherscan; USD prices from DefiLlama, per contract, so a stablecoin depeg shows up. With all priced tokens, tokens are discovered from the full transfer history; an incomplete history is shown as a coverage gap.
+3. Each transaction is classified from the wallet's net change per asset: swap, wrap, conversion, transfer, contract flow, staking withdrawal, failed.
+4. Cost basis: opening balances at the start-date price, then FIFO. Wrapping ETH into WETH and linked conversions (for example stETH to wstETH) are not disposals: the lots carry over.
+5. Staking and savings tokens use their market quote; if it is missing or unreliable, the underlying price times the rate, labeled "Estimate from conversion rate".
+6. Every asset must reconcile: opening plus flows equals the on-chain closing balance. Differences are shown, never hidden.
+7. Inflows are labeled by evidence: beacon withdrawals under 32 ETH as likely staking rewards, 32 ETH or more as returned principal, other contract inflows as unresolved.
 
 ```
 Period value change after external and scope flows = Value of tracked assets at cutoff - Value of tracked assets at opening - Net external flows
@@ -112,3 +117,4 @@ pnpm test
 - Ethereum mainnet only, one wallet at a time (transfers between your own wallets show as external flows).
 - No cost basis before the start date: opening balances use the start-date price (period basis), and swaps that use them say so. No NFTs.
 - FIFO only, USD only. Staking withdrawals are split by amount; the validator's status is not checked.
+- Conversions are linked only against the verified token contracts: an ETH to rETH deposit, a deposit through a router and an sUSDe cooldown (burn, then unstake from the silo) stay swaps or contract flows.

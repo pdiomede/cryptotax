@@ -1,6 +1,7 @@
 import { CHAIN_ID, CORE_LABEL, CORE_SYMBOLS_TEXT, assetIdOf } from "@/lib/config/tokens";
 import { fmtDateIso } from "@/lib/format";
-import { PRICE_SOURCE } from "@/lib/labels";
+import { D } from "@/lib/decimal";
+import { ESTIMATE_LABEL, PRICE_SOURCE } from "@/lib/labels";
 import { classificationStatus, coverageStatus, quantityStatus } from "@/lib/status";
 import type { Report } from "@/lib/types";
 
@@ -29,6 +30,8 @@ export type TableId =
   | "failed_txs"
   | "other_tokens"
   | "unpriced_tokens"
+  | "staking"
+  | "conversions"
   | "ledger";
 
 const legsText = (legs: { qty: string; symbol: string }[]) => legs.map((l) => `${l.qty} ${l.symbol}`).join(" + ");
@@ -37,6 +40,8 @@ const yesNo = (b: boolean) => (b ? "yes" : "no");
 const neg = (v: string | null) => (v === null ? null : v === "0" ? "0" : v.startsWith("-") ? v.slice(1) : `-${v}`);
 const tokenAddress = (asset: string) => (asset === "ETH" ? "" : asset);
 const assetId = (asset: string) => assetIdOf(asset);
+/** a - b at full precision. */
+const minus = (a: string, b: string) => new D(a).sub(new D(b)).toFixed();
 
 /**
  * Every report table, one grain per file, with full-precision values. Every file
@@ -48,6 +53,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
   const m = r.meta;
   const id = m.reportId;
   const withId = (rows: Cell[][]) => rows.map((row) => [id, ...row]);
+  const movementTypes = (asset: string) => [...new Set(r.ledger.filter((l) => l.asset === asset).map((l) => l.movementType))].join(" | ");
   return {
     summary: {
       id: "summary",
@@ -100,14 +106,81 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
         ["review_item_count", s.reviewCount],
         ["core_assets_opening_usd", r.balanceTotals.openingUsd],
         ["core_assets_closing_usd", r.balanceTotals.closingUsd],
+        ["conversion_count", r.conversions.length],
+        ["staking_token_count", r.staking.length],
       ],
     },
     balances: {
       id: "balances",
       title: "Balance breakdown",
       role: "per_asset",
-      headers: ["report_id", "asset", "token_address", "asset_id", "active", "opening_qty", "opening_price_usd", "opening_usd", "closing_qty", "closing_price_usd", "closing_usd", "change_qty", "change_usd", "price_source"],
-      rows: withId(r.balances.map((b) => [b.symbol, tokenAddress(b.asset), assetId(b.asset), yesNo(b.active), b.openingQty, b.openingPrice, b.openingUsd, b.closingQty, b.closingPrice, b.closingUsd, b.deltaQty, b.deltaUsd, PRICE_SOURCE])),
+      headers: [
+        "report_id",
+        "group",
+        "asset",
+        "token_address",
+        "asset_id",
+        "active",
+        "counted_in_totals",
+        "opening_qty",
+        "opening_price_usd",
+        "opening_usd",
+        "closing_qty",
+        "closing_price_usd",
+        "closing_usd",
+        "change_qty",
+        "change_usd",
+        "price_source",
+        "movement_type",
+        "valuation_method",
+        "conversion_rate",
+        "underlying_qty",
+      ],
+      rows: withId([
+        ...r.balances.map((b) => [
+          "core",
+          b.symbol,
+          tokenAddress(b.asset),
+          assetId(b.asset),
+          yesNo(b.active),
+          "yes",
+          b.openingQty,
+          b.openingPrice,
+          b.openingUsd,
+          b.closingQty,
+          b.closingPrice,
+          b.closingUsd,
+          b.deltaQty,
+          b.deltaUsd,
+          PRICE_SOURCE,
+          movementTypes(b.asset),
+          b.closingPrice ? "market_quote" : "",
+          "",
+          "",
+        ]),
+        // Staking and savings tokens: facts at the cutoff (staking.csv has both blocks).
+        ...r.staking.map((x) => [
+          "staking_and_savings",
+          x.symbol,
+          tokenAddress(x.asset),
+          assetId(x.asset),
+          "yes",
+          yesNo(x.inScope),
+          x.opening.qty,
+          x.opening.priceUsd,
+          x.opening.usd,
+          x.closing.qty,
+          x.closing.priceUsd,
+          x.closing.usd,
+          minus(x.closing.qty, x.opening.qty),
+          x.valueChangeUsd,
+          x.closing.valuationMethod === "conversion_estimate" ? ESTIMATE_LABEL : PRICE_SOURCE,
+          x.movementTypes.join(" | "),
+          x.closing.valuationMethod,
+          x.closing.conversionRate,
+          x.closing.underlyingQty,
+        ]),
+      ]),
     },
     exposures: {
       id: "exposures",
@@ -120,7 +193,7 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       id: "rollforward",
       title: "Balance roll-forward",
       role: "per_asset_reconciliation",
-      headers: ["report_id", "asset", "token_address", "asset_id", "opening", "transfers_in", "transfers_out", "contract_in", "contract_out", "swap_buys", "swap_sells", "wrap_unwrap", "gas", "rebase", "computed_closing", "onchain_closing", "difference", "difference_usd"],
+      headers: ["report_id", "asset", "token_address", "asset_id", "opening", "transfers_in", "transfers_out", "contract_in", "contract_out", "swap_buys", "swap_sells", "wrap_convert", "gas", "rebase", "computed_closing", "onchain_closing", "difference", "difference_usd"],
       rows: withId(r.rollforward.map((x) => [x.symbol, tokenAddress(x.asset), assetId(x.asset), x.opening, x.transfersIn, x.transfersOut, x.contractIn, x.contractOut, x.swapIn, x.swapOut, x.wrapNet, x.gas, x.rebase, x.computedClosing, x.onchainClosing, x.difference, x.differenceUsd])),
     },
     value_bridge: {
@@ -215,11 +288,68 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
       headers: ["report_id", "symbol", "name", "token_address", "asset_id", "opening_qty_from_transfers", "closing_qty_from_transfers", "movements", "exclusion_reason"],
       rows: withId(r.unpricedTokens.map((t) => [t.symbol, t.name, t.asset, assetId(t.asset), t.openingQty, t.closingQty, t.movements, t.exclusionReason])),
     },
+    staking: {
+      id: "staking",
+      title: "Staking and savings tokens",
+      role: "per_staking_token",
+      headers: [
+        "report_id",
+        "asset",
+        "token_address",
+        "asset_id",
+        "kind",
+        "underlying",
+        "underlying_asset_id",
+        "rate_source",
+        "counted_in_totals",
+        ...(["opening", "closing"] as const).flatMap((b) => [`${b}_qty`, `${b}_shares`, `${b}_conversion_rate`, `${b}_underlying_qty`, `${b}_price_usd`, `${b}_usd`, `${b}_valuation_method`]),
+        "transfer_qty",
+        "conversion_qty",
+        "rebase_qty",
+        "rebase_evidence",
+        "rate_change_underlying_qty",
+        "rate_change_usd",
+        "value_change_usd",
+        "unexplained_qty",
+        "movement_types",
+      ],
+      rows: withId(
+        r.staking.map((x) => [
+          x.symbol,
+          tokenAddress(x.asset),
+          assetId(x.asset),
+          x.kind,
+          x.underlyingSymbol,
+          assetId(x.underlying),
+          x.rateSource,
+          yesNo(x.inScope),
+          ...[x.opening, x.closing].flatMap((f) => [f.qty, f.shares, f.conversionRate, f.underlyingQty, f.priceUsd, f.usd, f.valuationMethod]),
+          x.transferQty,
+          x.conversionQty,
+          x.rebaseQty,
+          x.rebaseEvidence,
+          x.rateChangeUnderlying,
+          x.rateChangeUsd,
+          x.valueChangeUsd,
+          x.unexplainedQty,
+          x.movementTypes.join(" | "),
+        ]),
+      ),
+    },
+    conversions: {
+      id: "conversions",
+      title: "Conversions",
+      role: "per_conversion",
+      headers: ["report_id", "date_utc", "tx_hash", "venue", "from_asset", "from_asset_id", "from_qty", "to_asset", "to_asset_id", "to_qty", "rate", "value_usd", "basis_carried_usd", "booking", "from_event_id", "to_event_id", "flags"],
+      rows: withId(
+        r.conversions.map((x) => [fmtDateIso(x.ts), x.hash, x.venue, x.fromSymbol, assetId(x.fromAsset), x.fromQty, x.toSymbol, assetId(x.toAsset), x.toQty, x.rate, x.valueUsd, x.basisUsd, x.booking, x.fromEventId, x.toEventId, x.flags.join(" | ")]),
+      ),
+    },
     ledger: {
       id: "ledger",
       title: "Ledger",
       role: "per_event",
-      headers: ["report_id", "event_id", "date_utc", "block", "tx_hash", "category", "category_label", "asset", "token_address", "asset_id", "qty_signed", "price_usd", "usd_signed", "price_source", "price_quote_ts_utc", "price_confidence", "basis_source", "classification_status", "exclusion_reason", "counted_in_totals", "counterparty", "counterparty_type", "venue", "flags"],
+      headers: ["report_id", "event_id", "date_utc", "block", "tx_hash", "category", "category_label", "asset", "token_address", "asset_id", "qty_signed", "price_usd", "usd_signed", "price_source", "price_quote_ts_utc", "price_confidence", "basis_source", "classification_status", "exclusion_reason", "counted_in_totals", "counterparty", "counterparty_type", "venue", "flags", "movement_type", "valuation_method", "conversion_rate", "underlying_qty"],
       rows: withId(
         r.ledger.map((x) => [
           x.eventId,
@@ -245,6 +375,10 @@ export function csvTables(r: Report): Record<TableId, CsvTable> {
           x.counterpartyType,
           x.venue,
           x.flags.join(" | "),
+          x.movementType,
+          x.valuationMethod,
+          x.conversionRate,
+          x.underlyingQty,
         ]),
       ),
     },
@@ -276,8 +410,8 @@ export function fileBase(r: Report): string {
 export function figureSources(r: Report) {
   const others = r.meta.scope === "all" ? " + sum(other_tokens.csv <col> where counted_in_totals = yes)" : "";
   return [
-    { figure: "tracked_assets_opening_usd", value: r.summary.openingUsd, file: "balances.csv", column: "opening_usd", rule: `sum(balances.csv opening_usd)${others.replace("<col>", "opening_usd")}` },
-    { figure: "tracked_assets_cutoff_usd", value: r.summary.closingUsd, file: "balances.csv", column: "closing_usd", rule: `sum(balances.csv closing_usd)${others.replace("<col>", "closing_usd")}` },
+    { figure: "tracked_assets_opening_usd", value: r.summary.openingUsd, file: "balances.csv", column: "opening_usd", rule: `sum(balances.csv opening_usd where counted_in_totals = yes)${others.replace("<col>", "opening_usd")}` },
+    { figure: "tracked_assets_cutoff_usd", value: r.summary.closingUsd, file: "balances.csv", column: "closing_usd", rule: `sum(balances.csv closing_usd where counted_in_totals = yes)${others.replace("<col>", "closing_usd")}` },
     { figure: "inflows_usd", value: r.summary.inflowsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where direction = in)" },
     { figure: "likely_staking_rewards_usd", value: r.summary.stakingRewardsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where evidence = likely_staking_rewards)" },
     { figure: "unresolved_inflows_usd", value: r.summary.unresolvedInflowsUsd, file: "transfers.csv", column: "usd", rule: "sum(transfers.csv usd where evidence = unresolved)" },
@@ -287,6 +421,8 @@ export function figureSources(r: Report) {
     { figure: "swap_results_usd", value: r.summary.realizedUsd, file: "swaps.csv", column: "swap_result_usd", rule: "sum(swaps.csv swap_result_usd)" },
     { figure: "gas_usd", value: r.summary.gasUsd, file: "fees.csv", column: "fee_usd", rule: "sum(fees.csv fee_usd)" },
     { figure: "gas_eth", value: r.summary.gasEth, file: "fees.csv", column: "fee_eth", rule: "sum(fees.csv fee_eth)" },
+    { figure: "likely_yield_rebase_usd", value: r.summary.rebaseUsd, file: "ledger.csv", column: "usd_signed", rule: "sum(ledger.csv usd_signed where movement_type = rebase and counted_in_totals = yes)" },
+    { figure: "conversion_count", value: String(r.conversions.length), file: "conversions.csv", column: "", rule: "count(conversions.csv rows)" },
     { figure: "unrealized_usd", value: r.summary.unrealizedUsd, file: "value_bridge.csv", column: "usd", rule: "value_bridge.csv line_key = unrealized (FIFO lots left at the end, valued at end prices)" },
     { figure: "quantities_status", value: quantityStatus(r), file: "rollforward.csv", column: "difference", rule: "count(rollforward.csv rows where difference = 0) / count(rollforward.csv rows)" },
     { figure: "classification_status", value: classificationStatus(r), file: "review_items.csv", column: "", rule: "count(review_items.csv rows)" },

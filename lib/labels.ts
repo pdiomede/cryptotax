@@ -4,6 +4,7 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   SWAP: "Swap",
   WRAP: "Wrap ETH",
   UNWRAP: "Unwrap WETH",
+  CONVERT: "Conversion (same underlying)",
   TRANSFER_IN: "Transfer in",
   TRANSFER_OUT: "Transfer out",
   INFLOW_CONTRACT: "Inflow from contract",
@@ -19,6 +20,7 @@ export const GAS_GROUP_LABEL: Record<Category, string> = {
   SWAP: "Swaps",
   WRAP: "Wrap and unwrap",
   UNWRAP: "Wrap and unwrap",
+  CONVERT: "Wrap and unwrap",
   TRANSFER_IN: "Transfers",
   TRANSFER_OUT: "Transfers",
   INFLOW_CONTRACT: "Contract inflows and outflows",
@@ -48,6 +50,8 @@ export const REVIEW_QUESTION = {
   stakingPrincipal: "Full withdrawal (32 ETH or more): returned principal plus any final rewards. Confirm the split.",
   SWAP: "Check the cost basis and prices of this swap before relying on its result.",
   rebase: "Likely yield from a rebasing token. Confirm whether it is income.",
+  conversion: "Conversion between representations of the same underlying: confirm how your jurisdiction treats it",
+  rateMissing: "The conversion rate could not be read, so this movement is not explained. Check the token's balance and rate at both blocks.",
 } as const;
 
 export const FLAG = {
@@ -94,4 +98,13 @@ export const SWAP_RESULT_LABEL = {
 export const BASIS_NOTE = {
   historical: "Historical acquisition basis unavailable",
   shortfall: "Part of the amount sold had no tracked lots (basis 0)",
+} as const;
+
+/** Shown wherever a staking or savings token is valued from its underlying. */
+export const ESTIMATE_LABEL = "Estimate from conversion rate";
+export const VALUATION_LABEL = { market_quote: "Market quote", conversion_estimate: ESTIMATE_LABEL } as const;
+export const BOOKING_LABEL = {
+  carried_basis: "Basis carried",
+  scope_flow: "Moves value in or out of scope",
+  out_of_scope: "Outside the scope",
 } as const;
